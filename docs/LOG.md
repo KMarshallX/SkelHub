@@ -1,5 +1,21 @@
 # Development Log
 
+## 2026-12-10 18:15 AEST — Measure the turn through both longer branches end to end
+
+- Updated `laplskel/pruning.py`, `docs/algorithms.md` and the local pruning regression tests. Rule 2 now takes each longer branch's direction from the candidate junction to its next junction or endpoint, in physical coordinates. The twig keeps its previous short measurement window. A strongly curved branch can have a different direction near the junction than its end-to-end direction.
+- A CLI rerun on noisy F01 removed the verified spur and returned two endpoints. On the stored voxel skeleton for ImageCAS-X scan 133, this removed 11 of the 78 labelled stubs and kept all matched tips. With the earlier window it removed five.
+- On the 22 distinct clean synthetic inputs, just one voxel was pruned, on H1 F12. Its tip was 38 voxels from the nearest reference endpoint. These are checks of this pruning rule on the stored masks and skeletons.
+- Verification: all 580 local tests passed.
+- Suggested commit message: `fix(laplskel): use whole neighbour branches for pruning angles`.
+
+## 2026-12-10 18:04 AEST — Optional laplskel twig pruning
+
+- Added `--auto-prune` to the laplskel CLI and config. The backend, workflows and component workers forward it to refinement. The new `pruning.py` measures twig overlap and turns on the voxel graph before fitting. The NIfTI and final graph share the same retained nodes.
+- The rule uses a strict 80% overlap cutoff, two longer neighbours and a strictly smaller turn through those neighbours. The shared angle window is capped at two minimum voxel spacings. There is no tip-support veto. Decisions use the original graph, and deleting the selected voxels must preserve digital topology.
+- Updated `docs/algorithms.md` and local tests for CLI help, threshold boundaries, angle ties and removal. On the saved digital skeleton for ImageCAS-X scan 133, pruning removed 5 of the 78 labelled side stubs and retained all matched tips. On noisy synthetic F01, it kept the verified spur because the longer branches did not form the smallest turn. These spot checks do not establish cohort-wide performance.
+- Verification: 579 local tests passed. The flagged F01 CLI runs with and without the second fit produced identical digital skeletons.
+- Suggested commit message: `feat(laplskel): add optional terminal twig pruning`.
+
 ## 2026-11-23 18:40 AEST — `laplskel` backend: import upstream laplskel and verify arm T parity
 
 - **What changed**:

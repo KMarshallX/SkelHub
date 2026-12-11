@@ -56,6 +56,7 @@ class LaplskelConfig:
     solver: str = "CG"
     n_jobs: int | None = None
     nifti_output: str | None = None
+    auto_prune: bool = False
 
     @property
     def effective_fit_w_H(self) -> float:

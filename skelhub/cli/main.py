@@ -249,6 +249,10 @@ def _add_laplskel_run_arguments(run_parser: argparse.ArgumentParser) -> None:
         help="Largest merge-cluster diameter in voxels for contraction-stage decimation.",
     )
     run_parser.add_argument(
+        "--auto-prune", action="store_true",
+        help="Prune covered terminal twigs on the voxel skeleton before optional fitting.",
+    )
+    run_parser.add_argument(
         "--second_fitting",
         action="store_true",
         help=(

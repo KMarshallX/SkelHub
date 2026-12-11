@@ -90,7 +90,7 @@ def load_source_mask(volume: VolumeData) -> SourceMask:
     return SourceMask(
         mask=mask,
         affine=image.affine,
-        spacing=image.header.get_zooms()[:3],  # as upstream passes it (unused by refinement)
+        spacing=image.header.get_zooms()[:3],
         source="file",
         normalized_foreground_differences=int(np.count_nonzero(normalized != mask)),
     )
@@ -171,6 +171,7 @@ class LaplskelBackend:
                 fit_w_H_medial=config.effective_fit_w_H_medial,
                 reserved_outputs=config.reserved_outputs(),
                 quiet=quiet,
+                auto_prune=config.auto_prune,
             )
         for record in caught:
             result_warnings.append(f"{record.category.__name__}: {record.message}")

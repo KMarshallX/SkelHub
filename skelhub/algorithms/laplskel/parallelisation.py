@@ -45,6 +45,7 @@ def _process_single_label(
     max_iter=500,
     fit_w_H=DEFAULT_FIT_W_H,
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
+    auto_prune=False,
 ):
     """
     Worker function to process a single connected component label.
@@ -139,7 +140,7 @@ def _process_single_label(
         local_pca_hops=local_pca_hops,
     )
     refine_options = dict(
-        return_paths=True, voxel_spacing=voxel_spacing,
+        return_paths=True, voxel_spacing=voxel_spacing, auto_prune=auto_prune,
         second_fitting=second_fitting, flow_settings=flow_settings,
     )
     # Skip contraction on small noise components
@@ -240,6 +241,7 @@ def process_components(
     fit_w_H=DEFAULT_FIT_W_H,
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     quiet=False,
+    auto_prune=False,
 ):
     """Process labeled segmentation components in parallel."""
     worker = _process_single_label_quietly if quiet else _process_single_label
@@ -290,6 +292,7 @@ def process_components(
                 max_iter,
                 fit_w_H,
                 fit_w_H_medial,
+                auto_prune,
             )
         )
 

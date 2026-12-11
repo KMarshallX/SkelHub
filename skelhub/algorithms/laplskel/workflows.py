@@ -107,6 +107,7 @@ def laplacian_skeletonisation_from_mask(
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     reserved_outputs=(),
     quiet=False,
+    auto_prune=False,
 ):
     """
     Skeletonise a boolean mask by Laplacian graph contraction and refinement.
@@ -123,8 +124,7 @@ def laplacian_skeletonisation_from_mask(
     affine : numpy.ndarray
         4x4 voxel-to-world affine, used for GraphML world coordinates.
     voxel_spacing : tuple of float
-        Voxel spacing, forwarded to refinement (which keeps it only for call
-        compatibility; all work is in voxel units).
+        Voxel spacing for physical distances in optional pruning.
     reserved_outputs : sequence of str, optional
         Files written by the caller (the skeleton NIfTI). Graph outputs may not
         collide with them, and their folders are created before processing.
@@ -210,6 +210,7 @@ def laplacian_skeletonisation_from_mask(
         fit_w_H,
         fit_w_H_medial,
         quiet=quiet,
+        auto_prune=auto_prune,
     )
 
     print('Reuniting results from parallel jobs.')

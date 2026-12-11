@@ -20,6 +20,7 @@ from scipy.spatial import cKDTree
 from .contraction import laplacian_graph_contraction
 from .graph import compute_sparse_adjacency_matrix
 from .objects import UnionFind
+from .pruning import prune_terminal_twigs
 from .utils import (
     _edge_voxels,
     _nonincident_intersection_pairs,
@@ -295,6 +296,7 @@ def refine_graph(
     *,
     voxel_spacing=(1., 1., 1.),
     second_fitting=True,
+    auto_prune=False,
     flow_settings=None,
 ):
     """Extract a graph with every foreground tunnel and optionally fit its geometry.
@@ -309,8 +311,9 @@ def refine_graph(
     return_paths : bool, optional
         Also return reference voxels and the retained edge polylines for export.
     voxel_spacing : tuple of float, optional
-        Retained for call compatibility; the flow fit works in voxel units, as
-        contraction does. Returned coordinates are in voxel units.
+        Axis spacing for optional pruning. The flow fit uses voxel units.
+    auto_prune : bool, optional
+        Prune covered terminal twigs on the digital skeleton before fitting.
     second_fitting : bool, optional
         Smooth degree-two node positions with the contraction flow; endpoints
         and junctions are held by a very large retention weight. Every extracted
@@ -356,6 +359,12 @@ def refine_graph(
     coordinates = _thin_foreground(mask, guidance).astype(float)
     reference_voxels = coordinates.astype(int)
     edges, tunnels = _tunnel_graph(coordinates)
+    if auto_prune:
+        coordinates, edges = prune_terminal_twigs(
+            mask, reference_voxels, edges, voxel_spacing, _is_simple
+        )
+        reference_voxels = coordinates
+        coordinates = coordinates.astype(float)
     if second_fitting:
         # Fitting moves node positions only; it never changes the edge set.
         coordinates, edges, diagnostics = _flow_fit_graph(

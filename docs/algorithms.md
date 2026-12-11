@@ -108,7 +108,7 @@ skelhub run --algorithm laplskel \
 
 ### Outputs
 
-- `--output` (always): the digital skeleton NIfTI on the input grid, written once by SkelHub. Every voxel of the topology-preserving thinning result is set. The second fit does not change it.
+- `--output` (always): the digital skeleton NIfTI on the input grid, written once by SkelHub. It contains the surviving skeleton voxels after optional pruning. The second fit does not change it.
 - `--graph_output PATH` (optional): the final skeleton graph. It has one node per skeleton voxel, joined by straight edges that keep every foreground tunnel. Node coordinates are the fitted positions with `--second_fitting`, or voxel centres without it. Edge paths are stored too.
 - `--graph_original PATH` (optional): the contracted graph before thinning, i.e. the raw result of the contraction stage.
 - Each graph path picks its format by suffix and is independent of the other:
@@ -125,6 +125,8 @@ skelhub run --algorithm laplskel \
 - `--max_iter` (500), `--tol_max_drift` (0.05 voxel), `--tol_mean_drift` (0.0025 voxel): iteration cap and stop rules (three steady steps), shared with the second fit. `--tol_max_drift` is also the small-step decimation threshold; `--tol_mean_drift 0` disables the mean test.
 - `--decimate_ratio` (0.93, in (0, 1]): decimate once three consecutive mean-drift ratios lie in [ratio, 1].
 - `--dec_grid_size` (0.01 voxel): largest merge-cluster diameter in decimation.
+- `--auto-prune` (off) removes selected terminal twigs in a single pass before fitting, from both the digital skeleton and final graph. At a three-way junction the twig must be shorter than both neighbouring branches. More than 80% of its physical path length must fall inside the union of balls along those branches. Ball radii come from the spacing-aware foreground distance transform, interpolated across the junction from one local radius away on either side (or the branch end, if closer).
+- The turn between the two longer branches must be strictly smaller than either turn into the twig. Each longer branch uses the direction from the junction to its next junction or endpoint. The twig direction uses up to twice the smallest voxel spacing along its path, or its tip if closer. Ties keep the twig. Deletions proceed tip-first and must preserve digital topology. Verbose output records overlap and angle difference for each removed twig.
 - `--second_fitting` (off): smooth degree-two node positions with the same flow, endpoints and junctions pinned, solver fixed to LU, no merging.
 - `--fit_w_H` (0.16), `--fit_w_H_medial` (3): the second fit's own retention weights. Giving either without `--second_fitting` is an error.
 - `--init_graph_adj` (26): voxel connectivity of the initial graph (6, 18 or 26).
@@ -139,7 +141,7 @@ skelhub run --algorithm laplskel \
 - **Mask reading differs from SkelHub's reader.** Mask reading uses `get_fdata()`, squeezes singleton axes, requires 3D and treats every non-zero voxel as foreground (negative values and NaN included). SkelHub's reader rescales non-binary values to [0, 1], which can change the mask. So the backend re-reads the input file in a different way. It first checks the `VolumeData` still matches that file and stops with an error if not. If the rescaled view would have given a different mask, the result carries a warning with the voxel count. With `VolumeData.path=None`, the in-memory array is the mask (non-zero = foreground).
 - An empty mask is an error; it does not return an empty skeleton.
 - A foreground with enclosed cavities is rejected: a curve graph cannot keep them.
-- Spacing is read but not used: all stages work in voxel units.
+- Pruning uses physical voxel spacing. Contraction, thinning and fitting work in voxel units.
 - Graph files are written inside the backend; the NIfTI is written by the framework afterwards.
 - `SkeletonResult.graph` holds rounded node positions; exact coordinates are in the graph files.
 - Python warnings (for example a contraction reaching `--max_iter`) are copied into `SkeletonResult.warnings` and still shown. With `--n_jobs` > 1 and several components, warnings raised in worker processes are not collected.
