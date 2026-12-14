@@ -104,6 +104,23 @@ def _config_from_namespace(args: Any) -> LaplskelConfig:
     return LaplskelConfig(**values)
 
 
+def _fork_summary(components: list) -> dict:
+    """Totals of the per-component fork reports of the first contraction."""
+    reports = [component[5] for component in components]
+    reasons: dict[str, int] = {}
+    for report in reports:
+        for reason, count in report.get("skip_reasons", {}).items():
+            reasons[reason] = reasons.get(reason, 0) + count
+    return {
+        "components": len(reports),
+        "components_activated": sum(bool(report.get("activated")) for report in reports),
+        "accepted": sum(report.get("accepted", 0) for report in reports),
+        "skipped": sum(report.get("skipped", 0) for report in reports),
+        "skip_reasons": reasons,
+        "per_component": reports,
+    }
+
+
 class LaplskelBackend:
     """Laplacian-flow contraction, topology-preserving thinning and optional second fit."""
 
@@ -192,6 +209,13 @@ class LaplskelBackend:
             option: None if path is None else _graph_files(path, option)
             for option, path in (("graph_output", config.graph_output), ("graph_original", config.graph_original))
         }
+        fork_summary = _fork_summary(components)
+        if log:
+            log(
+                f"laplskel: fork EDT relaxation activated in {fork_summary['components_activated']}/"
+                f"{fork_summary['components']} components; {fork_summary['accepted']} forks accepted, "
+                f"{fork_summary['skipped']} skipped {fork_summary['skip_reasons']}"
+            )
         if log:
             for option, files in written.items():
                 if files:
@@ -211,6 +235,7 @@ class LaplskelBackend:
             "effective_fit_w_H_medial": config.effective_fit_w_H_medial if config.second_fitting else None,
             "graph_output_files": written["graph_output"],
             "graph_original_files": written["graph_original"],
+            "fork_edt_relaxation": fork_summary,
         }
         return SkeletonResult(
             algorithm_name=self.name,

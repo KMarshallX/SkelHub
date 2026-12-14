@@ -1,5 +1,33 @@
 # Development Log
 
+## 2026-12-14 13:00 AEST — laplskel: fork-local EDT relaxation replaces the retention term at forks
+
+- **What and why.** The extra low-EDT retention penalty holds nodes near the wall, including those in the crotch between daughter vessels, and so helps sheets persist at forks. Reliable forks are now always detected once the first contraction settles. Inside them the multiplier $\exp(\beta/(d+\delta))$ becomes $\exp((1-a_i)\beta/(d+\delta))$, with $a_i$ tapering from 1 in the fork interior to 0 at its boundary, and contraction continues. This is the retention part of the fork-aware objective on `dev-obj-backup261214` (`--fork_objective edt`), without the fork pull term. It was first added as an opt-in flag; at the user's request the flag was removed so the new term replaces the upstream one.
+- **Behaviour change.** Default laplskel output changes for every component where a fork is accepted. Components with no accepted fork, components of at most three voxels, and runs with `--beta_edt 0` give the same output as before.
+- **Files.**
+  - Added `skelhub/algorithms/laplskel/forks.py`: detector, `ForkRelaxation` settings, `taper`, `fork_weights`.
+  - Modified `contraction.py`: `edt_retention_multiplier`, activation at the upstream stop, fork-node stop rule. The `fork_relaxation` argument stays optional because the second fit reuses this routine without it.
+  - Modified `parallelisation.py`: fixed `FORK_RELAXATION` settings passed to the first contraction (skipped when `beta_edt` is 0), per-component report and JSON log line. The result tuple gains the report at index 5, so the intermediate graph moves to 6 and 7.
+  - Modified `workflows.py` (new tuple indices), `backend.py` (`backend_metadata["laplskel"]["fork_edt_relaxation"]` and one log line), `docs/algorithms.md`. No config field or CLI option.
+  - Local tests: new `tests/test_laplskel_fork_relaxation.py` (11 tests; the pipeline comparisons patch `FORK_RELAXATION` to None to get the upstream term); `tests/test_laplskel_forks.py` skips unless the backup branch's API is present; the help-order test accepts either branch's options.
+- **Decisions.**
+  - Detector settings are fixed defaults, not user options.
+  - The detector code equals the backup branch's.
+  - With the flag still in place, the dev implementation reproduced the backup branch's `--fork_objective edt` outputs byte for byte (noisy H1 F08, H2 F10) and, with the flag off, the saved `--auto-prune` arm (noisy H1 F06). After the flag was removed, a default run on noisy H2 F10 again matched the `edt` outputs byte for byte. So earlier results transfer.
+- **Evidence** (`test_outputs/laplskel_two_rule_prune_20261210/retention_edt_20261214/RESULTS.md`):
+  - Noisy H1/H2 F08–F10: graph F1 at 50 µm +0.0006, voxel F1 at 1 voxel −0.0008, no endpoint changes.
+  - ImageCAS-X scan 328: tips 19 → 14, short unmatched tips 7 → 2, all Bransby ends kept, Bransby F1 0.9807 → 0.9823.
+  - Over all 22 distinct noisy inputs (`new_obj_avoiding_sheets_20261211/RESULTS.md`): mean F1 change within ±0.0003; spanning edges at accepted forks rose from 90 to 186.
+- **Limitations.**
+  - No activation if the flow reaches `--max_iter`.
+  - The extra iterations also move nodes outside forks a little.
+  - Run time rises by a median of about 27 % on synthetic.
+  - The central fork's sheet on scan 328 barely changed.
+  - Evidence is one real scan plus synthetic data, now applied by default.
+  - The upstream retention term is no longer reachable from the CLI or config.
+- **Tests.** `pytest tests`: 591 passed, 1 skipped (the backup branch's fork-objective tests). The backend test stub now returns the real component tuple, with the fork report at index 5.
+- Suggested commit message: `feat(laplskel)!: fork-local EDT relaxation replaces the retention term at forks`.
+
 ## 2026-12-10 18:15 AEST — Measure the turn through both longer branches end to end
 
 - Updated `laplskel/pruning.py`, `docs/algorithms.md` and the local pruning regression tests. Rule 2 now takes each longer branch's direction from the candidate junction to its next junction or endpoint, in physical coordinates. The twig keeps its previous short measurement window. A strongly curved branch can have a different direction near the junction than its end-to-end direction.

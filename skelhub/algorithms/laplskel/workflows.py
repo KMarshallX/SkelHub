@@ -13,6 +13,8 @@ Changes from upstream (no numerical effect):
   (``reserved_outputs``) for the collision check.
 - The function returns the per-component results as a fourth value, and accepts
   ``quiet`` (forwarded to ``process_components``).
+- Each component result carries a fork report at index 5 (see
+  ``parallelisation.py``), so the intermediate graph is read from indices 6 and 7.
 - ``_graph_files`` and ``_write_graph`` are unchanged. Everything after mask
   loading (the empty-mask check, component labelling, processing, merging,
   rasterization and graph writing) keeps upstream's operations and order.
@@ -130,6 +132,8 @@ def laplacian_skeletonisation_from_mask(
         collide with them, and their folders are created before processing.
     quiet : bool, optional
         Discard the per-component progress output of worker processes.
+    auto_prune : bool, optional
+        Prune covered terminal twigs before the optional second fit.
 
     Returns
     -------
@@ -248,10 +252,10 @@ def laplacian_skeletonisation_from_mask(
         print(f'Saving contracted graph before thinning to {graph_original}')
         _write_graph(
             graph_original,
-            np.vstack([res[5] for res in results]),
-            sparse.block_diag([res[6] for res in results], format='csr'),
+            np.vstack([res[6] for res in results]),
+            sparse.block_diag([res[7] for res in results], format='csr'),
             component_labels=np.concatenate(
-                [np.full(len(res[5]), res[0], dtype=int) for res in results]
+                [np.full(len(res[6]), res[0], dtype=int) for res in results]
             ),
             affine=affine,
             volume_shape=volume_data.shape,
