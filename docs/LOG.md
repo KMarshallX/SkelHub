@@ -1,5 +1,36 @@
 # Development Log
 
+## 2026-12-11 13:00 AEST — laplskel: optional fork-aware first contraction
+
+- **What and why.** Contraction can leave a thin sheet of nodes at a fork, with edges spanning the space between arms. These sheets then steer thinning. The new `--fork_objective {off,fork,edt,both}` and `--fork_weight` (default `off`, 1) change the first contraction inside reliably detected forks only:
+  - `fork` adds a pull onto the arms of a local branching curve, $\lambda_k \sum_i a_i\,\mathrm{dist}_{\mathrm{mm}}(Y_i,\Gamma_J)^2$, with $\lambda_k = \kappa\,w_H^2/h^2$;
+  - `edt` replaces the low-EDT retention multiplier $\exp(\beta/(d+\delta))$ with $\exp((1-a_i)\beta/(d+\delta))$;
+  - `both` applies both.
+- **Files.**
+  - Added `skelhub/algorithms/laplskel/forks.py`: detector, guide curves, taper, fork-term blocks.
+  - Modified `contraction.py`: activation at the legacy stop, `edt_retention_multiplier`, axis-coupled solve for the fork term, fork-region stop rule.
+  - Modified `parallelisation.py`: per-component fork report and JSON log line. The result tuple gains the report at index 5, so the intermediate graph moves to 6 and 7.
+  - Modified `workflows.py`, `config.py`, `backend.py` (`backend_metadata["laplskel"]["fork_objective"]`), `cli/main.py`, `docs/algorithms.md`.
+  - Local tests: new `tests/test_laplskel_forks.py` (15 tests); `tests/test_laplskel_backend.py` help order updated.
+- **Decisions.**
+  - Activation waits for the legacy stop test, so the detector sees the graph the legacy run would have returned.
+  - If no fork is accepted, the output is byte-identical to legacy. `off` is the legacy code path.
+  - After activation the flow continues until the legacy stop test and three steps of fork-node mean drift below `--tol_mean_drift` both hold.
+  - Arms come from three persistent through-going exits in a shell at 2–3 local vessel radii (2-voxel floors). Ambiguous forks are skipped and logged.
+  - The fork quadratic is the squared mm distance to the arm segment's line, which couples the axes; it is solved as one 3N system (Jacobi-preconditioned CG, or LU).
+  - κ = 1 was frozen before the benchmark was scored.
+- **Results** (`test_outputs/laplskel_two_rule_prune_20261210/new_obj_avoiding_sheets_20261211/RESULTS.md`).
+  - Noisy synthetic H1/H2 at 50 µm: all three variants were within ±0.0004 mean F1 of the saved `--auto-prune` arm. No end was lost, no spur returned, and no topology changed. Fork regions moved 1.6–2.2 µm further from the generating curve, and spanning edges did not fall.
+  - ImageCAS-X scan 328: spanning edges in the junction regions fell from 79 to 12, and the two inspected fork sheets narrowed. Two short unmatched tips were removed and all 11 Bransby ends stayed covered.
+- **Limitations and risks.**
+  - No activation when the legacy flow hits `--max_iter`.
+  - The extra iterations also move nodes outside forks a little. Two synthetic genuine ends were pulled back by 50–90 µm.
+  - On thin, finely sampled vessels the guide is no more accurate than the contracted nodes.
+  - Runtime rises by a median 12–27 %, at most 2.7×.
+  - Scan 328 is a single qualitative case.
+- **Tests.** `pytest tests`: 595 passed (local; includes the new fork tests). The 59 laplskel tests and 4 harness legacy pilots (plus 3 manual ones and a same-node scan 328 control) reproduced the saved outputs byte for byte.
+- Suggested commit message: `feat(laplskel): optional fork-aware first contraction (--fork_objective)`.
+
 ## 2026-12-10 18:15 AEST — Measure the turn through both longer branches end to end
 
 - Updated `laplskel/pruning.py`, `docs/algorithms.md` and the local pruning regression tests. Rule 2 now takes each longer branch's direction from the candidate junction to its next junction or endpoint, in physical coordinates. The twig keeps its previous short measurement window. A strongly curved branch can have a different direction near the junction than its end-to-end direction.

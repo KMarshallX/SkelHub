@@ -104,6 +104,27 @@ def _config_from_namespace(args: Any) -> LaplskelConfig:
     return LaplskelConfig(**values)
 
 
+def _fork_summary(config: LaplskelConfig, components: list) -> dict | None:
+    """Totals of the per-component fork reports, or None when the objective is off."""
+    if config.fork_objective == "off":
+        return None
+    reports = [component[5] for component in components]
+    reasons: dict[str, int] = {}
+    for report in reports:
+        for reason, count in report.get("skip_reasons", {}).items():
+            reasons[reason] = reasons.get(reason, 0) + count
+    return {
+        "mode": config.fork_objective,
+        "weight": float(config.fork_weight),
+        "components": len(reports),
+        "components_activated": sum(bool(report.get("activated")) for report in reports),
+        "accepted": sum(report.get("accepted", 0) for report in reports),
+        "skipped": sum(report.get("skipped", 0) for report in reports),
+        "skip_reasons": reasons,
+        "per_component": reports,
+    }
+
+
 class LaplskelBackend:
     """Laplacian-flow contraction, topology-preserving thinning and optional second fit."""
 
@@ -172,6 +193,7 @@ class LaplskelBackend:
                 reserved_outputs=config.reserved_outputs(),
                 quiet=quiet,
                 auto_prune=config.auto_prune,
+                fork_objective=config.fork_settings(),
             )
         for record in caught:
             result_warnings.append(f"{record.category.__name__}: {record.message}")
@@ -192,6 +214,14 @@ class LaplskelBackend:
             option: None if path is None else _graph_files(path, option)
             for option, path in (("graph_output", config.graph_output), ("graph_original", config.graph_original))
         }
+        fork_summary = _fork_summary(config, components)
+        if log and fork_summary is not None:
+            log(
+                f"laplskel: fork objective {fork_summary['mode']} (weight {fork_summary['weight']}): "
+                f"activated in {fork_summary['components_activated']}/{fork_summary['components']} components; "
+                f"{fork_summary['accepted']} forks accepted, {fork_summary['skipped']} skipped "
+                f"{fork_summary['skip_reasons']}"
+            )
         if log:
             for option, files in written.items():
                 if files:
@@ -211,6 +241,7 @@ class LaplskelBackend:
             "effective_fit_w_H_medial": config.effective_fit_w_H_medial if config.second_fitting else None,
             "graph_output_files": written["graph_output"],
             "graph_original_files": written["graph_original"],
+            "fork_objective": fork_summary,
         }
         return SkeletonResult(
             algorithm_name=self.name,

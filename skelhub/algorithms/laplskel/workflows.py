@@ -108,6 +108,7 @@ def laplacian_skeletonisation_from_mask(
     reserved_outputs=(),
     quiet=False,
     auto_prune=False,
+    fork_objective=None,
 ):
     """
     Skeletonise a boolean mask by Laplacian graph contraction and refinement.
@@ -130,6 +131,10 @@ def laplacian_skeletonisation_from_mask(
         collide with them, and their folders are created before processing.
     quiet : bool, optional
         Discard the per-component progress output of worker processes.
+    auto_prune : bool, optional
+        Prune covered terminal twigs before the optional second fit.
+    fork_objective : ForkObjective, optional
+        Fork-aware terms for the first contraction. None keeps the legacy objective.
 
     Returns
     -------
@@ -211,6 +216,7 @@ def laplacian_skeletonisation_from_mask(
         fit_w_H_medial,
         quiet=quiet,
         auto_prune=auto_prune,
+        fork_objective=fork_objective,
     )
 
     print('Reuniting results from parallel jobs.')
@@ -248,10 +254,10 @@ def laplacian_skeletonisation_from_mask(
         print(f'Saving contracted graph before thinning to {graph_original}')
         _write_graph(
             graph_original,
-            np.vstack([res[5] for res in results]),
-            sparse.block_diag([res[6] for res in results], format='csr'),
+            np.vstack([res[6] for res in results]),
+            sparse.block_diag([res[7] for res in results], format='csr'),
             component_labels=np.concatenate(
-                [np.full(len(res[5]), res[0], dtype=int) for res in results]
+                [np.full(len(res[6]), res[0], dtype=int) for res in results]
             ),
             affine=affine,
             volume_shape=volume_data.shape,

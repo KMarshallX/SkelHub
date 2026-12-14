@@ -17,6 +17,7 @@ from skelhub.api import (
 )
 from skelhub.visualization import GraphVisualizationError
 from skelhub.algorithms.laplskel.config import VALID_CONNECTIVITY, VALID_SOLVER, graph_files
+from skelhub.algorithms.laplskel.forks import DEFAULT_FORK_WEIGHT, FORK_MODES
 from skelhub.core import get_backend, list_backends
 from skelhub.evaluation import format_evaluation_report, write_evaluation_json
 from skelhub.evaluation.validation import SELECTABLE_SPATIAL_UNITS
@@ -251,6 +252,25 @@ def _add_laplskel_run_arguments(run_parser: argparse.ArgumentParser) -> None:
     run_parser.add_argument(
         "--auto-prune", action="store_true",
         help="Prune covered terminal twigs on the voxel skeleton before optional fitting.",
+    )
+    run_parser.add_argument(
+        "--fork_objective",
+        choices=FORK_MODES,
+        default="off",
+        help=(
+            "Fork-aware first contraction. After the usual stop, detect reliable forks; inside them "
+            "'fork' pulls nodes onto the arms, 'edt' lifts the extra low-EDT movement penalty, "
+            "'both' does both. 'off' keeps the legacy objective."
+        ),
+    )
+    run_parser.add_argument(
+        "--fork_weight",
+        type=float,
+        default=DEFAULT_FORK_WEIGHT,
+        help=(
+            "Fork-term weight: a node one voxel off its arm costs this many times the baseline "
+            "retention of a one-voxel move (resolution independent)."
+        ),
     )
     run_parser.add_argument(
         "--second_fitting",

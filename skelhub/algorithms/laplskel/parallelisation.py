@@ -11,6 +11,7 @@ Changes from upstream (no numerical effect):
 
 import contextlib
 import io
+import json
 import os
 
 import numpy as np
@@ -19,6 +20,7 @@ from scipy.ndimage import find_objects
 from scipy.spatial import KDTree
 
 from .contraction import laplacian_graph_contraction
+from .forks import ForkObjective
 from .graph import compute_sparse_adjacency_matrix
 from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL, refine_graph
 
@@ -46,6 +48,7 @@ def _process_single_label(
     fit_w_H=DEFAULT_FIT_W_H,
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     auto_prune=False,
+    fork_objective=None,
 ):
     """
     Worker function to process a single connected component label.
@@ -112,6 +115,11 @@ def _process_single_label(
         Baseline retention weight of the second fit. Default is 0.16.
     fit_w_H_medial : float, optional
         Medial retention boost of the second fit. Default is 3.
+    auto_prune : bool, optional
+        Prune covered terminal twigs before the optional second fit.
+    fork_objective : ForkObjective, optional
+        Fork-aware terms for the first contraction only. None or mode ``off``
+        keeps the legacy objective.
 
     Returns
     -------
@@ -125,6 +133,9 @@ def _process_single_label(
         Digital skeleton coordinates in the global volume.
     edge_paths : dict
         Straight edge paths in global coordinates, each holding its two end nodes.
+    fork_report : dict
+        What the fork detector did, with fork centres in global voxel
+        coordinates. Empty when the fork objective is off.
     intermediate_X, intermediate_adj : numpy.ndarray, scipy.sparse.csr_matrix
         Appended only when graph_original is enabled. Global coordinates and
         adjacency before refinement; components with at most three voxels retain
@@ -143,8 +154,15 @@ def _process_single_label(
         return_paths=True, voxel_spacing=voxel_spacing, auto_prune=auto_prune,
         second_fitting=second_fitting, flow_settings=flow_settings,
     )
+    fork_on = fork_objective is not None and fork_objective.enabled
+    fork_report = {}
+    if fork_on:
+        fork_report = dict(mode=fork_objective.mode, weight=float(fork_objective.weight),
+                           activated=False, accepted=0, skipped=0)
     # Skip contraction on small noise components
     if len(X_init_local) <= 3:
+        if fork_on:
+            fork_report['not_activated_reason'] = 'component has at most three voxels; contraction skipped'
         if graph_original:
             intermediate = (
                 X_init_local + np.array(offset_origin, dtype=np.float32),
@@ -157,6 +175,7 @@ def _process_single_label(
         return (
             label_id, X_init_global, adj_sparse, voxels + offset_origin,
             {edge: path + offset_origin for edge, path in paths.items()},
+            fork_report,
         ) + intermediate
 
     print(
@@ -186,7 +205,15 @@ def _process_single_label(
         decimate_ratio=decimate_ratio,
         min_edge_length=min_edge_length,
         solver=solver,
+        fork_objective=fork_objective if fork_on else None,
+        voxel_spacing=voxel_spacing,
+        fork_diagnostics=fork_report if fork_on else None,
     )
+    if fork_on:
+        if not fork_report['activated'] and 'not_activated_reason' not in fork_report:
+            fork_report['not_activated_reason'] = 'no fork accepted'
+        _globalise_fork_report(fork_report, offset_origin)
+        print('Fork objective report: ' + json.dumps(dict(label=int(label_id), **fork_report), sort_keys=True))
 
     if graph_original:
         intermediate = (
@@ -202,7 +229,16 @@ def _process_single_label(
     return (
         label_id, label_X_global, label_adj, voxels + offset_origin,
         {edge: path + offset_origin for edge, path in paths.items()},
+        fork_report,
     ) + intermediate
+
+
+def _globalise_fork_report(report, offset_origin):
+    """Shift fork centres in a report from crop to global voxel coordinates."""
+    offset = np.asarray(offset_origin, dtype=float)
+    for key in ('accepted_forks', 'skipped_forks'):
+        for fork in report.get(key, []):
+            fork['centre_voxel'] = [round(float(v), 3) for v in np.asarray(fork['centre_voxel']) + offset]
 
 
 def _process_single_label_quietly(*args):
@@ -242,6 +278,7 @@ def process_components(
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     quiet=False,
     auto_prune=False,
+    fork_objective=None,
 ):
     """Process labeled segmentation components in parallel."""
     worker = _process_single_label_quietly if quiet else _process_single_label
@@ -293,6 +330,7 @@ def process_components(
                 fit_w_H,
                 fit_w_H_medial,
                 auto_prune,
+                fork_objective,
             )
         )
 

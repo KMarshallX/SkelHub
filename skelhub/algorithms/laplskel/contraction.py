@@ -7,6 +7,7 @@ from scipy import ndimage, sparse
 from scipy.sparse.linalg import cg, spsolve
 from scipy.spatial import cKDTree
 
+from .forks import ForkDetector, fork_blocks, fork_geometry, fork_lambda
 from .graph import compute_laplacian_matrix
 from .medial import compute_medialness
 from .objects import UnionFind
@@ -154,6 +155,49 @@ def _project_escaped_nodes(points, foreground_tree):
     return projected, count
 
 
+def edt_retention_multiplier(node_distances, beta_edt, delta, fork_a=None):
+    """Low-EDT multiplier of the retention weight, before squaring.
+
+    Legacy: ``exp(beta / (d + delta))``. With fork weights ``a`` it is
+    ``exp((1 - a) * beta / (d + delta))``: exactly 1 at ``a = 1`` and the legacy
+    value at ``a = 0``.
+    """
+    if fork_a is None:
+        return np.exp(beta_edt / (node_distances + delta))
+    return np.exp((1.0 - fork_a) * beta_edt / (node_distances + delta))
+
+
+def _solve_with_fork_term(A, B, active, M, offset, solver):
+    """Solve the step with the fork term, which couples the three axes.
+
+    The unknowns are stacked axis by axis. Off the fork nodes the system is the
+    legacy one on every axis. LU uses SuperLU; CG and AMGCG use conjugate
+    gradients with a Jacobi preconditioner, since the fork blocks make the
+    diagonal uneven. Returns the (N, 3) displacement and whether it converged.
+    """
+    n = A.shape[0]
+    base = sparse.kron(sparse.identity(3, format='csr'), A, format='csr')
+    axes = np.arange(3)
+    rows = axes[None, :, None] * n + active[:, None, None]
+    cols = axes[None, None, :] * n + active[:, None, None]
+    rows, cols = np.broadcast_to(rows, M.shape), np.broadcast_to(cols, M.shape)
+    fork = sparse.coo_matrix((M.ravel(), (rows.ravel(), cols.ravel())), shape=(3 * n, 3 * n))
+    system = (base + fork).tocsr()
+    rhs = (B - offset).T.ravel()
+    if solver == 'LU':
+        return spsolve(system.tocsc(), rhs).reshape(3, n).T, True
+    preconditioner = sparse.diags(1.0 / system.diagonal(), format='csr')
+    sol, info = cg(system, rhs, x0=np.zeros(3 * n), M=preconditioner, rtol=1e-6, maxiter=500)
+    if info != 0:
+        warnings.warn(
+            f'CG did not converge on the fork-coupled step (info={info}); the '
+            'contraction step may be inaccurate.',
+            RuntimeWarning,
+            stacklevel=3,
+        )
+    return sol.reshape(3, n).T, info == 0
+
+
 def laplacian_graph_contraction(
     X_init,
     adj_init,
@@ -178,6 +222,9 @@ def laplacian_graph_contraction(
     provisional=False,
     anchor_scale=None,
     step_repair=None,
+    fork_objective=None,
+    voxel_spacing=(1.0, 1.0, 1.0),
+    fork_diagnostics=None,
 ):
     """
     Carry out Laplacian Flow Dynamics.
@@ -270,6 +317,20 @@ def laplacian_graph_contraction(
         in every step; returns the accepted (N, 3) coordinates and the number of
         nodes it changed. Drift is measured after it. Requires a nonpositive
         `min_edge_length`. Default is None.
+    fork_objective : ForkObjective, optional
+        Fork-aware terms (see ``forks.py``). When its mode is not ``off``, the
+        flow first runs unchanged until the usual stop test passes. Forks are
+        then detected on that graph. If none is accepted the flow stops there,
+        exactly as without this option. Otherwise the fork term and/or the local
+        EDT relaxation are switched on and the flow continues until the stop test
+        passes again and, for three consecutive steps, the mean drift of the
+        fork nodes (a_i > 0) is also below `tol_mean_drift` (or the max-drift
+        test uses `tol` when that is zero). Requires `binary_segmentation`.
+        Default is None (off).
+    voxel_spacing : tuple of float, optional
+        Voxel spacing in mm, used only by `fork_objective`. Default (1, 1, 1).
+    fork_diagnostics : dict, optional
+        Filled in place with what the fork detector did. Default is None.
 
     Returns
     -------
@@ -301,6 +362,20 @@ def laplacian_graph_contraction(
         if (anchor_scale.shape != (len(X_init),) or not np.all(np.isfinite(anchor_scale))
                 or np.any(anchor_scale <= 0)):
             raise ValueError('anchor_scale must hold one positive finite value per node.')
+
+    if fork_objective is not None and fork_objective.enabled and binary_segmentation is None:
+        raise ValueError('fork_objective requires binary_segmentation.')
+    fork_on = fork_objective is not None and fork_objective.enabled
+    fork_models = None
+    fork_lam = 0.0
+    fork_report = fork_diagnostics if fork_diagnostics is not None else {}
+    if fork_on:
+        fork_lam = fork_lambda(fork_objective.weight, w_H_base, voxel_spacing)
+        fork_report.update(
+            mode=fork_objective.mode, weight=float(fork_objective.weight),
+            lambda_per_mm2=fork_lam, activated=False, activation_iteration=None,
+            post_activation_iterations=0, accepted=0, skipped=0,
+        )
 
     X = X_init.copy().astype(float)
     adj = adj_init.copy()
@@ -353,6 +428,7 @@ def laplacian_graph_contraction(
 
     stable_steps = 0
     mean_stable_steps = 0
+    fork_stable_steps = 0
     previous_drift = None
     qualifying_ratios = []
     for i in range(max_iter):
@@ -372,6 +448,13 @@ def laplacian_graph_contraction(
         # 2. Extract localized retention matrix mapping
         max_pull = ''
 
+        # Fork weights a_i and nearest arm points, held fixed for this solve.
+        fork_a = None
+        if fork_models:
+            fork_a, fork_target, fork_tangent, fork_interior = fork_geometry(
+                X, fork_models, voxel_spacing
+            )
+
         if use_edt:
             # Find value of EDT_volume by trilinear interpolation of new coordinates.
             # map_coordinates expects shape (ndim, N), so pass X.T
@@ -382,7 +465,10 @@ def laplacian_graph_contraction(
             # Prevent divide-by-zero/negative issues from interpolation near boundary
             node_distances = np.maximum(node_distances, 0.0)
 
-            w_H_per_node = w_H_base * np.exp(beta_edt / (node_distances + delta))
+            relax = fork_a if fork_a is not None and fork_objective.edt_relaxation else None
+            w_H_per_node = w_H_base * edt_retention_multiplier(
+                node_distances, beta_edt, delta, relax
+            )
         else:
             w_H_per_node = np.full(n_vertices, w_H_base, dtype=float)
 
@@ -400,6 +486,8 @@ def laplacian_graph_contraction(
             max_pull = f' - Max EDT w_H Pull: {np.max(w_H_per_node):.4f}'
         elif medialness is not None:
             max_pull = f' - Max Medial w_H Pull: {np.max(w_H_per_node):.4f}'
+        if fork_a is not None:
+            max_pull += f' [Fork nodes: {int(np.count_nonzero(fork_a))}]'
 
         # 3. Solve Implicit Update System equations
         A = (w_L**2) * L_squared + W_H_sq
@@ -439,8 +527,12 @@ def laplacian_graph_contraction(
                     )
                     solver = 'CG'
 
+        fork_step = (
+            fork_a is not None and fork_objective.fork_term and np.any(fork_a > 0)
+        )
+
         preconditioner = None
-        if solver == 'AMGCG':
+        if solver == 'AMGCG' and not fork_step:
             try:
                 hierarchy = pyamg.ruge_stuben_solver(A)
                 preconditioner = hierarchy.aspreconditioner(cycle='V')
@@ -452,7 +544,17 @@ def laplacian_graph_contraction(
                 )
                 solver = 'CG'
 
-        if solver == 'LU':
+        if fork_step:
+            active, M, offset = fork_blocks(
+                fork_a, fork_target, fork_tangent, fork_interior, X,
+                voxel_spacing, fork_lam,
+            )
+            motion, step_solved = _solve_with_fork_term(
+                A, B, active, M, offset, solver
+            )
+            X_next = X + motion
+
+        elif solver == 'LU':
             X_next = np.zeros_like(X)
             for dim in range(3):
                 X_next[:, dim] = X[:, dim] + spsolve(A, B[:, dim])
@@ -511,6 +613,16 @@ def laplacian_graph_contraction(
         movements = np.linalg.norm(X_next - X, axis=1)
         displacement = np.mean(movements)
         max_displacement = np.max(movements)
+        fork_settled = True
+        if fork_a is not None:
+            # Fork nodes are a small share of the graph, so the global drift can
+            # fall below tolerance while they are still moving onto their arms.
+            in_fork = fork_a > 0
+            if np.any(in_fork):
+                fork_drift = float(np.mean(movements[in_fork]))
+                limit = tol_mean_drift if tol_mean_drift > 0 else tol
+                fork_settled = step_solved and fork_drift < limit
+                max_pull += f' [Fork mean drift: {fork_drift:.5f}]'
         X = X_next
 
         # Adaptive decimation waits for the mean drift to plateau. Neither side of a
@@ -571,15 +683,39 @@ def laplacian_graph_contraction(
         # the bulk has settled, so a low mean drift is an alternative stop.
         small_mean = displacement < tol_mean_drift and step_solved
         mean_stable_steps = mean_stable_steps + 1 if small_mean and unchanged else 0
-        if stable_steps >= 3 or mean_stable_steps >= 3:
+        fork_stable_steps = fork_stable_steps + 1 if fork_settled else 0
+        if fork_models:
+            fork_report['post_activation_iterations'] += 1
+        if (stable_steps >= 3 or mean_stable_steps >= 3) and (not fork_models or fork_stable_steps >= 3):
             criteria = []
             if stable_steps >= 3:
                 criteria.append(f'max drift < {tol}')
             if mean_stable_steps >= 3:
                 criteria.append(f'mean drift < {tol_mean_drift}')
             print(f'Contraction geometry stable. [{", ".join(criteria)}]')
+            if fork_on and fork_models is None:
+                # Late contraction: the arms are identifiable on the settled graph.
+                detector = ForkDetector(
+                    X, adj, binary_segmentation, voxel_spacing, fork_objective
+                )
+                fork_models, found = detector.detect()
+                fork_report.update(found)
+                fork_report['activation_iteration'] = i + 1
+                fork_report['nodes_at_activation'] = int(len(X))
+                fork_report['activated'] = bool(fork_models)
+                print(
+                    f'Fork objective ({fork_objective.mode}): '
+                    f'{found["accepted"]} accepted, {found["skipped"]} skipped '
+                    f'{found["skip_reasons"]} at iter {i + 1}.'
+                )
+                if fork_models:
+                    stable_steps = mean_stable_steps = fork_stable_steps = 0
+                    previous_drift, qualifying_ratios = None, []
+                    continue
             break
     else:
+        if fork_on and fork_models is None:
+            fork_report['not_activated_reason'] = 'max_iter reached before stable geometry'
         if provisional:
             return X, adj
         warnings.warn(

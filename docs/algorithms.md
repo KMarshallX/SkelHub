@@ -101,6 +101,7 @@ skelhub run --algorithm laplskel \
     --w_L 0.5 --w_H 0.5 --w_H_medial 20 --beta_edt 1 \
     --max_iter 500 --tol_max_drift 0.05 --tol_mean_drift 0.0025 \
     --decimate_ratio 0.93 --dec_grid_size 0.01 \
+    --fork_objective off --fork_weight 1 \
     --second_fitting --fit_w_H 0.16 --fit_w_H_medial 3 \
     --init_graph_adj 26 --local_pca_hops 1 --label_connectivity 26 \
     --solver CG --n_jobs 1 --verbose
@@ -127,6 +128,20 @@ skelhub run --algorithm laplskel \
 - `--dec_grid_size` (0.01 voxel): largest merge-cluster diameter in decimation.
 - `--auto-prune` (off) removes selected terminal twigs in a single pass before fitting, from both the digital skeleton and final graph. At a three-way junction the twig must be shorter than both neighbouring branches. More than 80% of its physical path length must fall inside the union of balls along those branches. Ball radii come from the spacing-aware foreground distance transform, interpolated across the junction from one local radius away on either side (or the branch end, if closer).
 - The turn between the two longer branches must be strictly smaller than either turn into the twig. Each longer branch uses the direction from the junction to its next junction or endpoint. The twig direction uses up to twice the smallest voxel spacing along its path, or its tip if closer. Ties keep the twig. Deletions proceed tip-first and must preserve digital topology. Verbose output records overlap and angle difference for each removed twig.
+- `--fork_objective` (`off`): fork-aware first contraction. `off` keeps the legacy objective. Otherwise the flow first runs unchanged until its usual stop test passes. Reliable forks are then detected on that graph, and inside them:
+  - `fork` adds $\lambda_k \sum_i a_i\, \mathrm{dist}_{\mathrm{mm}}(Y_i, \Gamma_J)^2$, a pull onto the arms $\Gamma_J$ of a local branching curve;
+  - `edt` lifts the extra low-EDT movement penalty: the retention multiplier $\exp(\beta_{\mathrm{edt}}/(d_i+\delta))$ becomes $\exp((1-a_i)\,\beta_{\mathrm{edt}}/(d_i+\delta))$, before squaring;
+  - `both` applies both.
+  
+  $a_i$ is 1 in the fork interior and falls smoothly (cosine) to 0 at its boundary. The baseline retention, medial boost and containment are kept. The flow continues until the usual stop test passes and the fork nodes' own mean drift has been below `--tol_mean_drift` for three steps. If no fork is accepted, the run stops where the legacy run stops and its output is identical. Only the first contraction is affected. The second fit, thinning and pruning are unchanged.
+- `--fork_weight` (1): $\kappa$ in $\lambda_k = \kappa\, w_H^2 / h^2$, where $h$ is the geometric-mean voxel spacing in mm. A node one voxel off its arm then costs $\kappa$ times the baseline retention of a one-voxel move, at any resolution.
+- **Fork detection** uses only the mask and the contracted graph:
+  - The local vessel radius $R$ (mm) comes from the spacing-aware EDT.
+  - Interior, boundary and exit-shell radii are $R$, $2R$ and $3R$, with floors of 2 voxels.
+  - A fork needs exactly three graph components in the exit shell that continue beyond it. The same three exits must appear with the shell scaled by 0.85 and 1.15, and they must be joined through the interior.
+  - The junction is a least-squares centre, taken as the consensus over nearby candidates. Arms run from the junction to each exit's most medial point. An arm is a straight segment if it stays inside the mask, otherwise a short medial path through the mask.
+  - A fork is skipped, with the reason logged, when: there are four or more exits; an exit ends inside the shell; the exits are not persistent; the centre is unstable; an arm cannot stay in the mask; mask voxels inside the fork lie farther than $1.5R$ + 1 voxel from every arm (a possible short branch); or two fork regions overlap.
+  - `--verbose` prints one `Fork objective report:` JSON line per component: accepted and skipped forks with their centres (global voxel coordinates), skip reasons, activation iteration and post-activation iterations. A summary is in `backend_metadata["laplskel"]["fork_objective"]`.
 - `--second_fitting` (off): smooth degree-two node positions with the same flow, endpoints and junctions pinned, solver fixed to LU, no merging.
 - `--fit_w_H` (0.16), `--fit_w_H_medial` (3): the second fit's own retention weights. Giving either without `--second_fitting` is an error.
 - `--init_graph_adj` (26): voxel connectivity of the initial graph (6, 18 or 26).
@@ -141,7 +156,8 @@ skelhub run --algorithm laplskel \
 - **Mask reading differs from SkelHub's reader.** Mask reading uses `get_fdata()`, squeezes singleton axes, requires 3D and treats every non-zero voxel as foreground (negative values and NaN included). SkelHub's reader rescales non-binary values to [0, 1], which can change the mask. So the backend re-reads the input file in a different way. It first checks the `VolumeData` still matches that file and stops with an error if not. If the rescaled view would have given a different mask, the result carries a warning with the voxel count. With `VolumeData.path=None`, the in-memory array is the mask (non-zero = foreground).
 - An empty mask is an error; it does not return an empty skeleton.
 - A foreground with enclosed cavities is rejected: a curve graph cannot keep them.
-- Pruning uses physical voxel spacing. Contraction, thinning and fitting work in voxel units.
+- Pruning and fork detection use physical voxel spacing. Contraction, thinning and fitting work in voxel units; the fork term is converted to them through `--fork_weight` (see above).
+- `--fork_objective` activates only once the legacy flow meets its stop test. A flow that reaches `--max_iter` first is not changed, and its report says so. On the 50 µm synthetic benchmark it did not reduce sheets or improve accuracy. On one coronary CT mask it narrowed fork sheets. See `test_outputs/laplskel_two_rule_prune_20261210/new_obj_avoiding_sheets_20261211/RESULTS.md`.
 - Graph files are written inside the backend; the NIfTI is written by the framework afterwards.
 - `SkeletonResult.graph` holds rounded node positions; exact coordinates are in the graph files.
 - Python warnings (for example a contraction reaching `--max_iter`) are copied into `SkeletonResult.warnings` and still shown. With `--n_jobs` > 1 and several components, warnings raised in worker processes are not collected.

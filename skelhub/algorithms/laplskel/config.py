@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from skelhub.io.nifti_writer import _ensure_nifti_extension
 
+from .forks import DEFAULT_FORK_WEIGHT, FORK_MODES, ForkObjective
 from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL
 from .workflows import _graph_files, validated_output_files
 
@@ -57,6 +58,8 @@ class LaplskelConfig:
     n_jobs: int | None = None
     nifti_output: str | None = None
     auto_prune: bool = False
+    fork_objective: str = "off"
+    fork_weight: float = DEFAULT_FORK_WEIGHT
 
     @property
     def effective_fit_w_H(self) -> float:
@@ -67,6 +70,12 @@ class LaplskelConfig:
     def effective_fit_w_H_medial(self) -> float:
         """Second-fit medial retention boost actually used."""
         return DEFAULT_FIT_W_H_MEDIAL if self.fit_w_H_medial is None else float(self.fit_w_H_medial)
+
+    def fork_settings(self) -> ForkObjective | None:
+        """Fork-aware first-contraction settings, or None for the legacy objective."""
+        if self.fork_objective == "off":
+            return None
+        return ForkObjective(mode=self.fork_objective, weight=float(self.fork_weight))
 
     def reserved_outputs(self) -> list[str]:
         """Files the framework writes, which graph outputs must not collide with."""
@@ -99,6 +108,11 @@ class LaplskelConfig:
             raise ValueError("fit_w_H_medial must be finite and >= 1.")
         if self.separate_streams and self.label_connectivity != 26:
             raise ValueError("Tunnel preservation requires --label_connectivity 26 when separating streams.")
+        if self.fork_objective not in FORK_MODES:
+            raise ValueError(f"fork_objective must be one of {', '.join(FORK_MODES)}.")
+        if (isinstance(self.fork_weight, bool) or not isinstance(self.fork_weight, (int, float))
+                or not math.isfinite(self.fork_weight) or self.fork_weight <= 0):
+            raise ValueError("fork_weight must be finite and > 0.")
         if self.graph_output is not None:
             _graph_files(self.graph_output, "--graph_output")
         if self.graph_original is not None:
