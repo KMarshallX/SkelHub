@@ -153,14 +153,53 @@ def filter_sparse_guides(guidance, edt, voxel_spacing, edt_offset=0):
     return guidance[keep], stats
 
 
+# Thinning removal priority (--thinning-edt-mode, --thinning-edt-sigma). With D the
+# foreground EDT, D~ its Gaussian smoothing (sigma in voxels) and d_G the distance to
+# the nearest guide node, voxels are removed in increasing order of
+#   original: (D, -d_G);   tiebreak: (D, D~, -d_G);   smoothed: (D~, -d_G).
+THINNING_EDT_MODES = ('original', 'tiebreak', 'smoothed')
+
+
+def validate_thinning_edt(mode, sigma):
+    """Check a thinning priority setting and return ``(mode, sigma)``.
+
+    ``sigma`` comes back as a float for the smoothing modes and None for
+    ``'original'``. The smoothing modes need a finite sigma > 0 (voxels);
+    ``'original'`` takes no sigma.
+    """
+    if not isinstance(mode, str) or mode not in THINNING_EDT_MODES:
+        raise ValueError(
+            f"thinning_edt_mode must be one of {', '.join(THINNING_EDT_MODES)}; got {mode!r}."
+        )
+    if mode == 'original':
+        if sigma is not None:
+            raise ValueError(
+                "thinning_edt_sigma applies only to the 'tiebreak' and 'smoothed' thinning modes."
+            )
+        return mode, None
+    if sigma is None:
+        raise ValueError(f"thinning_edt_mode {mode!r} requires thinning_edt_sigma.")
+    if isinstance(sigma, (bool, np.bool_)) or not isinstance(sigma, (int, float, np.integer, np.floating)):
+        raise ValueError(f"thinning_edt_sigma must be a number; got {sigma!r}.")
+    sigma = float(sigma)
+    if not np.isfinite(sigma) or sigma <= 0:
+        raise ValueError(f"thinning_edt_sigma must be finite and > 0; got {sigma!r}.")
+    return mode, sigma
+
+
 def _thin_foreground(mask, guidance, sparse_guard=False, voxel_spacing=(1., 1., 1.),
-                     diagnostics=None):
+                     diagnostics=None, edt_mode='original', edt_sigma=None, timing=None):
     """Peel simple voxels from the boundary inward, retaining curve endpoints.
 
     Removal order is the foreground EDT, ties broken by distance to the nearest
     guide node. With ``sparse_guard``, that distance ignores the nodes
     ``filter_sparse_guides`` excludes; its counts go into ``diagnostics``.
+    ``edt_mode`` and ``edt_sigma`` select the priority (see THINNING_EDT_MODES);
+    the guard always reads the raw EDT. ``timing``, if given, receives the mode,
+    sigma and the smoothing and total thinning seconds.
     """
+    edt_mode, edt_sigma = validate_thinning_edt(edt_mode, edt_sigma)
+    thinning_started = time.perf_counter()
     work = np.pad(np.asarray(mask, dtype=bool), 1)
     coordinates = np.argwhere(work)
     distance = ndimage.distance_transform_edt(work)
@@ -171,11 +210,36 @@ def _thin_foreground(mask, guidance, sparse_guard=False, voxel_spacing=(1., 1., 
         stats['seconds'] = time.perf_counter() - started
         if diagnostics is not None:
             diagnostics.update(stats)
+    # The smoothing covers the whole padded EDT, background zeros included. It is
+    # computed only after the guard has used the raw EDT; 'smoothed' then replaces
+    # the raw EDT, so no second full-volume array is kept.
+    smoothing_seconds = 0.0
+    secondary = None
+    if edt_mode != 'original':
+        started = time.perf_counter()
+        smoothed = ndimage.gaussian_filter(distance, sigma=edt_sigma)
+        smoothing_seconds = time.perf_counter() - started
+        if edt_mode == 'smoothed':
+            distance = smoothed
+        else:
+            secondary = smoothed
+        del smoothed
     guide_distance = cKDTree(guidance).query(coordinates - 1)[0]
-    priorities = {
-        tuple(p): (float(distance[tuple(p)]), -float(np.round(d, 12)))
-        for p, d in zip(coordinates, guide_distance)
-    }
+    if secondary is None:
+        priorities = {
+            tuple(p): (float(distance[tuple(p)]), -float(np.round(d, 12)))
+            for p, d in zip(coordinates, guide_distance)
+        }
+    else:
+        priorities = {
+            tuple(p): (
+                float(distance[tuple(p)]),
+                round(float(secondary[tuple(p)]), 10),
+                -float(np.round(d, 12)),
+            )
+            for p, d in zip(coordinates, guide_distance)
+        }
+    del distance, secondary
     queue = [(priorities[tuple(p)], tuple(p)) for p in coordinates]
     heapq.heapify(queue)
     queued = set(priorities)
@@ -194,6 +258,11 @@ def _thin_foreground(mask, guidance, sparse_guard=False, voxel_spacing=(1., 1., 
             if work[q] and q not in queued:
                 heapq.heappush(queue, (priorities[q], q))
                 queued.add(q)
+    if timing is not None:
+        timing.update(
+            mode=edt_mode, sigma=edt_sigma, smoothing_seconds=smoothing_seconds,
+            thinning_seconds=time.perf_counter() - thinning_started,
+        )
     return np.argwhere(work) - 1
 
 
@@ -392,6 +461,8 @@ def refine_graph(
     flow_settings=None,
     sparse_guide_guard=False,
     guide_diagnostics=None,
+    thinning_edt_mode='original',
+    thinning_edt_sigma=None,
 ):
     """Extract a graph with every foreground tunnel and optionally fit its geometry.
 
@@ -424,6 +495,15 @@ def refine_graph(
         coordinates are not changed. Default False.
     guide_diagnostics : dict, optional
         Filled with the guard's counts when ``sparse_guide_guard`` is set.
+    thinning_edt_mode : {'original', 'tiebreak', 'smoothed'}, optional
+        Thinning removal priority. 'original' (default) removes voxels by the
+        foreground EDT, then by negative distance to the nearest guide node.
+        'tiebreak' inserts the Gaussian-smoothed EDT as a second key; 'smoothed'
+        uses the smoothed EDT in place of the EDT. The guard, pruning and the
+        second fit always use the unsmoothed EDT.
+    thinning_edt_sigma : float, optional
+        Gaussian sigma in voxels; required (finite, > 0) for the smoothing modes
+        and not allowed for 'original'.
 
     Returns
     -------
@@ -437,6 +517,7 @@ def refine_graph(
         Straight edge paths keyed by sorted node-index pairs, returned when
         return_paths is True; each path holds only its two end nodes.
     """
+    thinning_edt_mode, thinning_edt_sigma = validate_thinning_edt(thinning_edt_mode, thinning_edt_sigma)
     mask = np.asarray(mask, dtype=bool)
     guidance = np.asarray(contracted_coordinates, dtype=float)
     if mask.ndim != 3 or not np.any(mask):
@@ -456,11 +537,13 @@ def refine_graph(
         raise ValueError(
             'Foreground contains enclosed cavities; a curve graph cannot preserve their topology.'
         )
+    timing = {}
+    thin_options = dict(edt_mode=thinning_edt_mode, edt_sigma=thinning_edt_sigma, timing=timing)
     if sparse_guide_guard:
         stats = {}
         coordinates = _thin_foreground(
             mask, guidance, sparse_guard=True, voxel_spacing=voxel_spacing,
-            diagnostics=stats,
+            diagnostics=stats, **thin_options,
         ).astype(float)
         if guide_diagnostics is not None:
             guide_diagnostics.update(stats)
@@ -470,25 +553,38 @@ def refine_graph(
             + (f" (fallback: {stats['fallback']})" if stats['fallback'] else '') + '.'
         )
     else:
-        coordinates = _thin_foreground(mask, guidance).astype(float)
+        coordinates = _thin_foreground(mask, guidance, **thin_options).astype(float)
+    thinned_voxels = len(coordinates)
     reference_voxels = coordinates.astype(int)
     edges, tunnels = _tunnel_graph(coordinates)
+    prune_seconds = fit_seconds = 0.0
     if auto_prune:
+        started = time.perf_counter()
         coordinates, edges = prune_terminal_twigs(
             mask, reference_voxels, edges, voxel_spacing, _is_simple
         )
+        prune_seconds = time.perf_counter() - started
         reference_voxels = coordinates
         coordinates = coordinates.astype(float)
+    print(
+        f"Thinning priority: mode {timing['mode']}, sigma "
+        + ('none' if timing['sigma'] is None else f"{timing['sigma']:g}")
+        + f"; {thinned_voxels} voxels after thinning, {len(reference_voxels)} after pruning; "
+        f"EDT smoothing {timing['smoothing_seconds']:.3f} s, thinning {timing['thinning_seconds']:.3f} s, "
+        f"auto-prune {prune_seconds:.3f} s."
+    )
     if second_fitting:
+        started = time.perf_counter()
         # Fitting moves node positions only; it never changes the edge set.
         coordinates, edges, diagnostics = _flow_fit_graph(
             coordinates, edges, mask, flow_settings
         )
+        fit_seconds = time.perf_counter() - started
         print(
             f"Flow fit: {diagnostics['steps']} steps; "
             f"{diagnostics['repaired_nodes']} node moves repaired; "
             f"pin weight {diagnostics['pin_weight']:g}, max endpoint/junction "
-            f"drift {diagnostics['max_pinned_drift']:.3g} voxels."
+            f"drift {diagnostics['max_pinned_drift']:.3g} voxels; {fit_seconds:.3f} s."
         )
     else:
         print('Second fitting disabled; keeping voxel-centre node positions.')

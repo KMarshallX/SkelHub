@@ -127,12 +127,24 @@ skelhub run --algorithm laplskel \
 - `--dec_grid_size` (0.01 voxel): largest merge-cluster diameter in decimation.
 - `--auto-prune` (off) removes selected terminal twigs in a single pass before fitting, from both the digital skeleton and final graph. At a three-way junction the twig must be shorter than both neighbouring branches. More than 80% of its physical path length must fall inside the union of balls along those branches. Ball radii come from the spacing-aware foreground distance transform, interpolated across the junction from one local radius away on either side (or the branch end, if closer).
 - The turn between the two longer branches must be strictly smaller than either turn into the twig. Each longer branch uses the direction from the junction to its next junction or endpoint. The twig direction uses up to twice the smallest voxel spacing along its path, or its tip if closer. Ties keep the twig. Deletions proceed tip-first and must preserve digital topology. Verbose output records overlap and angle difference for each removed twig.
-- `--sparse-guide-guard` (off, experimental) changes only the tie-break of thinning. Thinning removes voxels in order of the foreground EDT; equal-EDT voxels are ordered by distance to the nearest contracted node. With the guard, that distance ignores a contracted node when both hold:
-  - its fifth-nearest other contracted node is farther than $\sqrt{2}\,\min(s_x,s_y,s_z)$, measured in physical units (sparse);
-  - the mask EDT, in voxel units, exceeds 2 somewhere in the $5\times5\times5$ voxel box around its rounded position (locally thick vessel).
+- `--sparse-guide-guard`: **optional experimental flag, disabled by default.** It is not part of the standard laplskel method. Use it only to investigate thinning on scans where contraction did not settle.
+  - Evidence (`test_outputs/laplskel_sparse_guard_factorial_20261215_165725/RESULTS.md`):
+    - with the default thinning priority, it gives small gains mainly on scans whose contraction hit `--max_iter` or ended with large drift, and almost none on typical scans;
+    - it can shift a junction along a one-voxel daughter (noisy synthetic H1 F08, graph F1 −0.006);
+    - with `--thinning-edt-mode smoothed` it has no effect.
+  - It changes only the tie-break of thinning. Thinning removes voxels in order of the foreground EDT; equal-EDT voxels are ordered by distance to the nearest contracted node. With the guard, that distance ignores a contracted node when both hold:
+    - its fifth-nearest other contracted node is farther than $\sqrt{2}\,\min(s_x,s_y,s_z)$, measured in physical units (sparse);
+    - the mask EDT, in voxel units, exceeds 2 somewhere in the $5\times5\times5$ voxel box around its rounded position (locally thick vessel).
   - Sparse nodes in thin vessel are kept, to protect thin branches and tips. The contracted graph, its `--graph_original` export, pruning and the second fit are unchanged.
   - With fewer than six contracted nodes, or if every node would be excluded, the original guidance is used.
   - `--verbose` prints one `Sparse guide guard:` line per component. Counts (guide, sparse, protected and excluded nodes) are in `backend_metadata["laplskel"]["sparse_guide_guard"]`.
+- `--thinning-edt-mode` (`original`, experimental) and `--thinning-edt-sigma` (no default) select the thinning removal priority. Let $D$ be the foreground EDT (voxel units), $\widetilde D_\sigma$ its Gaussian smoothing with sigma $\sigma$ voxels, taken over the whole padded EDT including background zeros, and $d_G$ the distance to the nearest (guard-kept) contracted node. Voxels are removed in increasing order of:
+  - `original`: $(D,\,-d_G)$, upstream's order and the default;
+  - `tiebreak`: $(D,\,\widetilde D_\sigma,\,-d_G)$, with $\widetilde D_\sigma$ rounded to 10 decimals; raw-EDT levels keep their order and the smoothing only reorders voxels of equal EDT;
+  - `smoothed`: $(\widetilde D_\sigma,\,-d_G)$.
+  - The smoothing modes need a finite $\sigma>0$; `original` takes no sigma. The smoothed EDT is not computed in `original` mode.
+  - The sparse guide guard, auto-prune and the second fit always use the raw EDT. The mask and the contracted graph are not changed.
+  - `--verbose` prints one `Thinning priority:` line per component with the mode, voxel counts after thinning and pruning, and the smoothing, thinning and pruning seconds. The setting is in `backend_metadata["laplskel"]["thinning_priority"]` and in the config.
 - **Fork-local EDT relaxation** (always on in the first contraction; no option). It replaces upstream's retention term at forks.
   - The flow first runs as upstream until its usual stop test passes. Reliable forks are then detected on that graph.
   - Inside them the retention multiplier $\exp(\beta_{\mathrm{edt}}/(d_i+\delta))$ becomes $\exp((1-a_i)\,\beta_{\mathrm{edt}}/(d_i+\delta))$, before squaring. $a_i$ is 1 within the local vessel radius $R$ of the junction and falls smoothly (cosine) to 0 at $2R$, with 2-voxel floors. The baseline weight, medial boost and containment are unchanged.

@@ -209,6 +209,8 @@ class LaplskelBackend:
                 quiet=quiet,
                 auto_prune=config.auto_prune,
                 sparse_guide_guard=config.sparse_guide_guard,
+                thinning_edt_mode=config.thinning_edt_mode,
+                thinning_edt_sigma=config.thinning_edt_sigma,
             )
         for record in caught:
             result_warnings.append(f"{record.category.__name__}: {record.message}")
@@ -237,7 +239,12 @@ class LaplskelBackend:
                 f"{guide_summary['sparse_nodes']} sparse, {guide_summary['protected_sparse_nodes']} "
                 f"protected, {guide_summary['excluded_nodes']} excluded"
             )
+        thinning_priority = {"mode": config.thinning_edt_mode, "sigma": config.thinning_edt_sigma}
         if log:
+            log(
+                f"laplskel: thinning priority mode={config.thinning_edt_mode}, "
+                f"sigma={'none' if config.thinning_edt_sigma is None else f'{config.thinning_edt_sigma:g}'} voxels"
+            )
             log(
                 f"laplskel: fork EDT relaxation activated in {fork_summary['components_activated']}/"
                 f"{fork_summary['components']} components; {fork_summary['accepted']} forks accepted, "
@@ -264,6 +271,7 @@ class LaplskelBackend:
             "graph_original_files": written["graph_original"],
             "fork_edt_relaxation": fork_summary,
             "sparse_guide_guard": guide_summary,
+            "thinning_priority": thinning_priority,
         }
         return SkeletonResult(
             algorithm_name=self.name,

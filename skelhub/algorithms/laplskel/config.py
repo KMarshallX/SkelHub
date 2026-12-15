@@ -9,7 +9,7 @@ import numpy as np
 
 from skelhub.io.nifti_writer import _ensure_nifti_extension
 
-from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL
+from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL, THINNING_EDT_MODES, validate_thinning_edt
 from .workflows import _graph_files, validated_output_files
 
 VALID_CONNECTIVITY = (6, 18, 26)
@@ -33,7 +33,8 @@ class LaplskelConfig:
     ``w_H`` is upstream's ``w_H_base`` and ``dec_grid_size`` is upstream's
     ``min_edge_length``. ``fit_w_H`` and ``fit_w_H_medial`` stay ``None`` unless
     given; they may only be given together with ``second_fitting``, and then
-    default to 0.16 and 3. ``nifti_output`` is the framework's skeleton path. It
+    default to 0.16 and 3. ``thinning_edt_sigma`` is required by, and only
+    allowed with, the smoothing values of ``thinning_edt_mode``. ``nifti_output`` is the framework's skeleton path. It
     is only used to stop graph files from overwriting it; the CLI fills it in.
     """
 
@@ -60,6 +61,8 @@ class LaplskelConfig:
     nifti_output: str | None = None
     auto_prune: bool = False
     sparse_guide_guard: bool = False
+    thinning_edt_mode: str = "original"
+    thinning_edt_sigma: float | None = None
 
     @property
     def effective_fit_w_H(self) -> float:
@@ -90,6 +93,9 @@ class LaplskelConfig:
                 raise ValueError(f"{name} must be one of 6, 18 or 26.")
         if not isinstance(self.sparse_guide_guard, (bool, np.bool_)):
             raise ValueError("sparse_guide_guard must be a boolean.")
+        self.thinning_edt_mode, self.thinning_edt_sigma = validate_thinning_edt(
+            self.thinning_edt_mode, self.thinning_edt_sigma
+        )
         if self.solver not in VALID_SOLVER:
             raise ValueError("solver must be one of LU, CG or AMGCG.")
         if self.n_jobs is not None and not _is_integer(self.n_jobs):

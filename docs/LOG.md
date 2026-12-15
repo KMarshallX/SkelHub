@@ -1,5 +1,42 @@
 # Development Log
 
+## 2026-12-15 17:23 AEST — docs(laplskel): mark `--sparse-guide-guard` as an optional experimental flag, disabled by default
+
+- **What and why.** The 2026-12-15 factorial (`test_outputs/laplskel_sparse_guard_factorial_20261215_165725/RESULTS.md`) found the guard does not justify default use:
+  - with the default thinning priority it helps mainly scans whose contraction did not settle, and does almost nothing on typical scans;
+  - it shifts a junction along a one-voxel daughter on noisy H1 F08;
+  - with `--thinning-edt-mode smoothed` it has no effect.
+- **Files.**
+  - `docs/algorithms.md`: the flag is stated as optional, experimental, disabled by default and not part of the standard method, with the evidence. The criteria bullets are re-indented under it.
+  - `skelhub/cli/main.py`: the `--sparse-guide-guard` help text says the same.
+- **Behaviour unchanged.** The default was already off (`config.py`: `sparse_guide_guard = False`). No algorithm code changed.
+- **Tests.** `pytest tests -k laplskel`: 115 passed, 1 skipped (help order and CLI tests included).
+- Suggested commit message: `docs(laplskel): mark --sparse-guide-guard as optional experimental, off by default`.
+
+## 2026-12-15 11:00 AEST — laplskel: selectable thinning removal priority (`--thinning-edt-mode`, `--thinning-edt-sigma`)
+
+- **What and why.** On scan 133, equal-EDT plateaus let single contracted nodes decide the thinning order, leaving many short spurious twigs. An offline diagnostic (`test_outputs/laplskel_sparse_guidance_guard_20261214/scan133/diagnosis/`) showed a Gaussian-smoothed EDT in the priority removes most of them. Two experimental modes are now selectable; `original` stays the default.
+  - $D$ = foreground EDT (voxels), $\widetilde D_\sigma$ = `gaussian_filter(D, sigma)` over the whole padded EDT, $d_G$ = distance to the nearest guard-kept contracted node.
+  - `original`: $(D, -d_G)$. `tiebreak`: $(D, \widetilde D_\sigma, -d_G)$, with $\widetilde D_\sigma$ rounded to 10 decimals. `smoothed`: $(\widetilde D_\sigma, -d_G)$.
+  - The guard, auto-prune and the second fit keep the raw EDT. The mask and the contracted graph are untouched.
+- **Default unchanged.** In `original` mode no smoothing is computed and the priority expression is the old one. The baseline job reproduces the stored 2026-12-14 scan 133 `dev_guard` skeleton, intermediate graph and final graph byte for byte. In all 104 arm runs, the contracted graph equals the baseline's.
+- **Files.**
+  - `refinement.py`: `THINNING_EDT_MODES`, `validate_thinning_edt`, the priority modes in `_thin_foreground` (smoothing after the guard; `smoothed` replaces the raw array, so at most one extra full-volume array exists), `refine_graph` options, a `Thinning priority:` log line (mode, voxels after thinning and pruning, smoothing, thinning and prune seconds), and fit seconds on the `Flow fit:` line.
+  - `parallelisation.py`: options forwarded, plus a `Contraction time:` log line. The result tuple is unchanged.
+  - `workflows.py`: options validated before any work.
+  - `config.py`: `thinning_edt_mode` (default `original`) and `thinning_edt_sigma` (default None) fields. A smoothing mode requires a finite sigma > 0; `original` rejects a sigma.
+  - `backend.py`: `backend_metadata["laplskel"]["thinning_priority"]` and one log line.
+  - `cli/main.py`: `--thinning-edt-mode {original,tiebreak,smoothed}`, `--thinning-edt-sigma`.
+  - `docs/algorithms.md`.
+- **Evidence.** `test_outputs/laplskel_smoothed_edt_four_arm_20261215_105234/RESULTS.md`. Four configurations (tiebreak or smoothed, σ 0.6 or 1.0) plus a matched baseline. Five independent SLURM jobs on EPYC 7643, all on current `dev` with `--sparse-guide-guard --auto-prune --second_fitting`.
+  - The preliminary scan 133 numbers are reproduced exactly. Short twigs: 60 → 15 / 13 / 9 / 1 (A06 / A10 / B06 / B10). Graph F1 at 0.5 mm: 0.856 → 0.938 / 0.936 / 0.944 / 0.956.
+  - Scan 328: its one remaining twig is removed in every arm. B06 gives the best F1 (0.9834 → 0.9901). B10 loses a Bransby end (4.25 mm terminal retraction).
+  - Noisy synthetic, 22 distinct inputs: every arm is worse. Graph F1 0.9938 → 0.9894 / 0.9865 / 0.9894 / 0.9831; 17–21 of 313 reference ends are lost; up to 0.43 mm of terminal retraction. Tiebreak gives no protection (A06 ≈ B06), because the smoothed key resolves almost every equal-EDT tie and so displaces the guide distance.
+  - Decision: `original` stays the default. B06 is the best balance, as an opt-in for coarse CT only.
+- **Tests.** New local `tests/test_laplskel_thinning_edt.py` (41 tests), and the help-order list in `tests/test_laplskel_backend.py` was updated. laplskel tests: 74 passed, 1 skipped before; 115 passed, 1 skipped after. `pytest tests`: 651 passed, 1 skipped.
+- **Limitations.** Only two real scans, one of which did not converge in contraction. The smoothing modes retract genuine thin terminal branches on the 50 µm synthetic set. The modes are experimental and should not be used on thin-vessel data without validation.
+- Suggested commit message: `feat(laplskel): selectable smoothed-EDT thinning priority (--thinning-edt-mode, --thinning-edt-sigma)`.
+
 ## 2026-12-14 18:40 AEST — laplskel: optional sparse guide guard for thinning (`--sparse-guide-guard`)
 
 - **What and why.** Residual thin sheets at junctions and wall bumps leave isolated contracted nodes, which can steer the thinning tie-break into short spurious twigs. With the new opt-in flag, thinning ignores a contracted node when both hold: its fifth-nearest other node is farther than $\sqrt{2}\,\min(s)$ (physical units), and the mask EDT (voxel units) exceeds 2 in the 5×5×5 box around its rounded position. The second condition protects sparse nodes in thin branches and at tips. Only the tie-break distance changes. The EDT priority, simple-point deletion, endpoint retention, auto-prune, second fit, contracted graph and `--graph_original` export are unchanged.

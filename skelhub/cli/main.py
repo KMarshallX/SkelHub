@@ -16,7 +16,7 @@ from skelhub.api import (
     run_algorithm_from_path,
 )
 from skelhub.visualization import GraphVisualizationError
-from skelhub.algorithms.laplskel.config import VALID_CONNECTIVITY, VALID_SOLVER, graph_files
+from skelhub.algorithms.laplskel.config import THINNING_EDT_MODES, VALID_CONNECTIVITY, VALID_SOLVER, graph_files
 from skelhub.core import get_backend, list_backends
 from skelhub.evaluation import format_evaluation_report, write_evaluation_json
 from skelhub.evaluation.validation import SELECTABLE_SPATIAL_UNITS
@@ -255,10 +255,27 @@ def _add_laplskel_run_arguments(run_parser: argparse.ArgumentParser) -> None:
     run_parser.add_argument(
         "--sparse-guide-guard", action="store_true",
         help=(
-            "Experimental. During thinning, ignore a contracted node as tie-break guidance when "
+            "Optional experimental flag, disabled by default; not part of the standard method. "
+            "During thinning, ignore a contracted node as tie-break guidance when "
             "its fifth-nearest other node is farther than sqrt(2) x the smallest voxel spacing "
             "and the mask EDT exceeds 2 voxels in its 5x5x5 box. The contracted graph is unchanged."
         ),
+    )
+    run_parser.add_argument(
+        "--thinning-edt-mode",
+        choices=THINNING_EDT_MODES,
+        default="original",
+        help=(
+            "Experimental. Thinning removal priority. original: EDT, then distance to the nearest "
+            "contracted node. tiebreak: EDT, then Gaussian-smoothed EDT, then that distance. "
+            "smoothed: smoothed EDT, then that distance. The guard, pruning and fitting use the raw EDT."
+        ),
+    )
+    run_parser.add_argument(
+        "--thinning-edt-sigma",
+        type=float,
+        default=None,
+        help="Gaussian sigma in voxels for the smoothed EDT; required by, and only allowed with, tiebreak and smoothed.",
     )
     run_parser.add_argument(
         "--second_fitting",

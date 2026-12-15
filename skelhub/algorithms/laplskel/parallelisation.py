@@ -14,12 +14,15 @@ Change from upstream with a numerical effect:
   ``forks.py``). Each worker returns its fork report at index 5.
 - Each worker returns its sparse guide guard report at index 6 (empty dict when
   the guard is off), so the optional intermediate graph sits at indices 7 and 8.
+- ``thinning_edt_mode`` / ``thinning_edt_sigma`` select the thinning removal
+  priority (see ``refinement.THINNING_EDT_MODES``); the default is upstream's.
 """
 
 import contextlib
 import io
 import json
 import os
+import time
 
 import numpy as np
 from joblib import Parallel, delayed
@@ -59,6 +62,8 @@ def _process_single_label(
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     auto_prune=False,
     sparse_guide_guard=False,
+    thinning_edt_mode='original',
+    thinning_edt_sigma=None,
 ):
     """
     Worker function to process a single connected component label.
@@ -130,6 +135,10 @@ def _process_single_label(
     sparse_guide_guard : bool, optional
         Drop isolated contracted nodes inside locally thick vessel from the
         thinning tie-break. The intermediate graph is unchanged.
+    thinning_edt_mode : {'original', 'tiebreak', 'smoothed'}, optional
+        Thinning removal priority, forwarded to ``refine_graph``.
+    thinning_edt_sigma : float, optional
+        Gaussian sigma in voxels for the smoothing modes.
 
     Returns
     -------
@@ -167,6 +176,7 @@ def _process_single_label(
         return_paths=True, voxel_spacing=voxel_spacing, auto_prune=auto_prune,
         second_fitting=second_fitting, flow_settings=flow_settings,
         sparse_guide_guard=sparse_guide_guard, guide_diagnostics=guide_report,
+        thinning_edt_mode=thinning_edt_mode, thinning_edt_sigma=thinning_edt_sigma,
     )
     fork_report = dict(activated=False, accepted=0, skipped=0)
     # With beta_edt = 0 the relaxed multiplier equals the legacy one, so fork
@@ -196,6 +206,7 @@ def _process_single_label(
 
     # Contraction followed by topology-preserving refinement.
     print(f'Computing {init_graph_adj}-connected voxel graph...')
+    contraction_started = time.perf_counter()
     adj_sparse = compute_sparse_adjacency_matrix(
         KDTree(X_init_local), init_graph_adj
     )
@@ -221,6 +232,7 @@ def _process_single_label(
         voxel_spacing=voxel_spacing,
         fork_diagnostics=fork_report,
     )
+    print(f'Contraction time: {time.perf_counter() - contraction_started:.3f} s.')
     if fork_relaxation is None:
         fork_report['not_activated_reason'] = 'beta_edt is 0; no low-EDT penalty to relax'
     elif not fork_report['activated'] and 'not_activated_reason' not in fork_report:
@@ -292,6 +304,8 @@ def process_components(
     quiet=False,
     auto_prune=False,
     sparse_guide_guard=False,
+    thinning_edt_mode='original',
+    thinning_edt_sigma=None,
 ):
     """Process labeled segmentation components in parallel."""
     worker = _process_single_label_quietly if quiet else _process_single_label
@@ -344,6 +358,8 @@ def process_components(
                 fit_w_H_medial,
                 auto_prune,
                 sparse_guide_guard,
+                thinning_edt_mode,
+                thinning_edt_sigma,
             )
         )
 

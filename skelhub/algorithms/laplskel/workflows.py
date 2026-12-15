@@ -27,7 +27,7 @@ import numpy as np
 from scipy import sparse
 
 from .parallelisation import process_components
-from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL
+from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL, validate_thinning_edt
 from .utils import coords_to_dense_3d, label_and_sort_by_size, write_graphml
 
 
@@ -112,6 +112,8 @@ def laplacian_skeletonisation_from_mask(
     quiet=False,
     auto_prune=False,
     sparse_guide_guard=False,
+    thinning_edt_mode='original',
+    thinning_edt_sigma=None,
 ):
     """
     Skeletonise a boolean mask by Laplacian graph contraction and refinement.
@@ -139,6 +141,11 @@ def laplacian_skeletonisation_from_mask(
     sparse_guide_guard : bool, optional
         Ignore isolated contracted nodes inside locally thick vessel when breaking
         equal-EDT ties during thinning. The intermediate graph is unchanged.
+    thinning_edt_mode : {'original', 'tiebreak', 'smoothed'}, optional
+        Thinning removal priority (see ``refinement.THINNING_EDT_MODES``).
+        Default 'original'.
+    thinning_edt_sigma : float, optional
+        Gaussian sigma in voxels; required for 'tiebreak' and 'smoothed' only.
 
     Returns
     -------
@@ -158,6 +165,7 @@ def laplacian_skeletonisation_from_mask(
         If an option is invalid, an output path is invalid or repeated, or the
         mask has no foreground.
     """
+    thinning_edt_mode, thinning_edt_sigma = validate_thinning_edt(thinning_edt_mode, thinning_edt_sigma)
     if not np.isfinite(decimate_ratio) or not 0 < decimate_ratio <= 1:
         raise ValueError('decimate_ratio must be finite and in (0, 1].')
     if not np.isfinite(tol_mean_drift) or tol_mean_drift < 0:
@@ -221,6 +229,8 @@ def laplacian_skeletonisation_from_mask(
         quiet=quiet,
         auto_prune=auto_prune,
         sparse_guide_guard=sparse_guide_guard,
+        thinning_edt_mode=thinning_edt_mode,
+        thinning_edt_sigma=thinning_edt_sigma,
     )
 
     print('Reuniting results from parallel jobs.')
