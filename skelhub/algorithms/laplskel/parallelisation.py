@@ -7,11 +7,22 @@ Changes from upstream (no numerical effect):
   and only the progress bar is gone.
 - ``process_components`` takes ``quiet``; when True each worker runs with its
   standard output discarded, so worker processes stay silent too.
+
+Change from upstream with a numerical effect:
+
+- The first contraction always uses the fork-local EDT relaxation (see
+  ``forks.py``). Each worker returns its fork report at index 5.
+- Each worker returns its sparse guide guard report at index 6 (empty dict when
+  the guard is off), so the optional intermediate graph sits at indices 7 and 8.
+- ``thinning_edt_mode`` / ``thinning_edt_sigma`` select the thinning removal
+  priority (see ``refinement.THINNING_EDT_MODES``); the default is upstream's.
 """
 
 import contextlib
 import io
+import json
 import os
+import time
 
 import numpy as np
 from joblib import Parallel, delayed
@@ -19,8 +30,12 @@ from scipy.ndimage import find_objects
 from scipy.spatial import KDTree
 
 from .contraction import laplacian_graph_contraction
+from .forks import ForkRelaxation
 from .graph import compute_sparse_adjacency_matrix
 from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL, refine_graph
+
+# Fork detection settings of the first contraction. Fixed, not user options.
+FORK_RELAXATION = ForkRelaxation()
 
 
 def _process_single_label(
@@ -45,6 +60,10 @@ def _process_single_label(
     max_iter=500,
     fit_w_H=DEFAULT_FIT_W_H,
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
+    auto_prune=False,
+    sparse_guide_guard=False,
+    thinning_edt_mode='original',
+    thinning_edt_sigma=None,
 ):
     """
     Worker function to process a single connected component label.
@@ -111,6 +130,15 @@ def _process_single_label(
         Baseline retention weight of the second fit. Default is 0.16.
     fit_w_H_medial : float, optional
         Medial retention boost of the second fit. Default is 3.
+    auto_prune : bool, optional
+        Prune covered terminal twigs before the optional second fit.
+    sparse_guide_guard : bool, optional
+        Drop isolated contracted nodes inside locally thick vessel from the
+        thinning tie-break. The intermediate graph is unchanged.
+    thinning_edt_mode : {'original', 'tiebreak', 'smoothed'}, optional
+        Thinning removal priority, forwarded to ``refine_graph``.
+    thinning_edt_sigma : float, optional
+        Gaussian sigma in voxels for the smoothing modes.
 
     Returns
     -------
@@ -124,6 +152,11 @@ def _process_single_label(
         Digital skeleton coordinates in the global volume.
     edge_paths : dict
         Straight edge paths in global coordinates, each holding its two end nodes.
+    fork_report : dict
+        What the fork detector of the first contraction did, with fork centres
+        in global voxel coordinates.
+    guide_report : dict
+        Sparse guide guard counts; empty when the guard is off.
     intermediate_X, intermediate_adj : numpy.ndarray, scipy.sparse.csr_matrix
         Appended only when graph_original is enabled. Global coordinates and
         adjacency before refinement; components with at most three voxels retain
@@ -138,12 +171,20 @@ def _process_single_label(
         tol=tol_max_drift, tol_mean_drift=tol_mean_drift, max_iter=max_iter,
         local_pca_hops=local_pca_hops,
     )
+    guide_report = {}
     refine_options = dict(
-        return_paths=True, voxel_spacing=voxel_spacing,
+        return_paths=True, voxel_spacing=voxel_spacing, auto_prune=auto_prune,
         second_fitting=second_fitting, flow_settings=flow_settings,
+        sparse_guide_guard=sparse_guide_guard, guide_diagnostics=guide_report,
+        thinning_edt_mode=thinning_edt_mode, thinning_edt_sigma=thinning_edt_sigma,
     )
+    fork_report = dict(activated=False, accepted=0, skipped=0)
+    # With beta_edt = 0 the relaxed multiplier equals the legacy one, so fork
+    # detection would only add iterations.
+    fork_relaxation = FORK_RELAXATION if beta_edt != 0 else None
     # Skip contraction on small noise components
     if len(X_init_local) <= 3:
+        fork_report['not_activated_reason'] = 'component has at most three voxels; contraction skipped'
         if graph_original:
             intermediate = (
                 X_init_local + np.array(offset_origin, dtype=np.float32),
@@ -156,6 +197,7 @@ def _process_single_label(
         return (
             label_id, X_init_global, adj_sparse, voxels + offset_origin,
             {edge: path + offset_origin for edge, path in paths.items()},
+            fork_report, guide_report,
         ) + intermediate
 
     print(
@@ -164,6 +206,7 @@ def _process_single_label(
 
     # Contraction followed by topology-preserving refinement.
     print(f'Computing {init_graph_adj}-connected voxel graph...')
+    contraction_started = time.perf_counter()
     adj_sparse = compute_sparse_adjacency_matrix(
         KDTree(X_init_local), init_graph_adj
     )
@@ -185,7 +228,17 @@ def _process_single_label(
         decimate_ratio=decimate_ratio,
         min_edge_length=min_edge_length,
         solver=solver,
+        fork_relaxation=fork_relaxation,
+        voxel_spacing=voxel_spacing,
+        fork_diagnostics=fork_report,
     )
+    print(f'Contraction time: {time.perf_counter() - contraction_started:.3f} s.')
+    if fork_relaxation is None:
+        fork_report['not_activated_reason'] = 'beta_edt is 0; no low-EDT penalty to relax'
+    elif not fork_report['activated'] and 'not_activated_reason' not in fork_report:
+        fork_report['not_activated_reason'] = 'no fork accepted'
+    _globalise_fork_report(fork_report, offset_origin)
+    print('Fork relaxation report: ' + json.dumps(dict(label=int(label_id), **fork_report), sort_keys=True))
 
     if graph_original:
         intermediate = (
@@ -201,7 +254,16 @@ def _process_single_label(
     return (
         label_id, label_X_global, label_adj, voxels + offset_origin,
         {edge: path + offset_origin for edge, path in paths.items()},
+        fork_report, guide_report,
     ) + intermediate
+
+
+def _globalise_fork_report(report, offset_origin):
+    """Shift fork centres in a report from crop to global voxel coordinates."""
+    offset = np.asarray(offset_origin, dtype=float)
+    for key in ('accepted_forks', 'skipped_forks'):
+        for fork in report.get(key, []):
+            fork['centre_voxel'] = [round(float(v), 3) for v in np.asarray(fork['centre_voxel']) + offset]
 
 
 def _process_single_label_quietly(*args):
@@ -240,6 +302,10 @@ def process_components(
     fit_w_H=DEFAULT_FIT_W_H,
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     quiet=False,
+    auto_prune=False,
+    sparse_guide_guard=False,
+    thinning_edt_mode='original',
+    thinning_edt_sigma=None,
 ):
     """Process labeled segmentation components in parallel."""
     worker = _process_single_label_quietly if quiet else _process_single_label
@@ -290,6 +356,10 @@ def process_components(
                 max_iter,
                 fit_w_H,
                 fit_w_H_medial,
+                auto_prune,
+                sparse_guide_guard,
+                thinning_edt_mode,
+                thinning_edt_sigma,
             )
         )
 

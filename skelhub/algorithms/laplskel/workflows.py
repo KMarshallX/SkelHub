@@ -13,6 +13,9 @@ Changes from upstream (no numerical effect):
   (``reserved_outputs``) for the collision check.
 - The function returns the per-component results as a fourth value, and accepts
   ``quiet`` (forwarded to ``process_components``).
+- Each component result carries a fork report at index 5 (see
+  ``parallelisation.py``) and a sparse guide guard report at index 6, so the
+  intermediate graph is read from indices 7 and 8.
 - ``_graph_files`` and ``_write_graph`` are unchanged. Everything after mask
   loading (the empty-mask check, component labelling, processing, merging,
   rasterization and graph writing) keeps upstream's operations and order.
@@ -24,7 +27,7 @@ import numpy as np
 from scipy import sparse
 
 from .parallelisation import process_components
-from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL
+from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL, validate_thinning_edt
 from .utils import coords_to_dense_3d, label_and_sort_by_size, write_graphml
 
 
@@ -107,6 +110,10 @@ def laplacian_skeletonisation_from_mask(
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     reserved_outputs=(),
     quiet=False,
+    auto_prune=False,
+    sparse_guide_guard=False,
+    thinning_edt_mode='original',
+    thinning_edt_sigma=None,
 ):
     """
     Skeletonise a boolean mask by Laplacian graph contraction and refinement.
@@ -123,13 +130,22 @@ def laplacian_skeletonisation_from_mask(
     affine : numpy.ndarray
         4x4 voxel-to-world affine, used for GraphML world coordinates.
     voxel_spacing : tuple of float
-        Voxel spacing, forwarded to refinement (which keeps it only for call
-        compatibility; all work is in voxel units).
+        Voxel spacing for physical distances in optional pruning.
     reserved_outputs : sequence of str, optional
         Files written by the caller (the skeleton NIfTI). Graph outputs may not
         collide with them, and their folders are created before processing.
     quiet : bool, optional
         Discard the per-component progress output of worker processes.
+    auto_prune : bool, optional
+        Prune covered terminal twigs before the optional second fit.
+    sparse_guide_guard : bool, optional
+        Ignore isolated contracted nodes inside locally thick vessel when breaking
+        equal-EDT ties during thinning. The intermediate graph is unchanged.
+    thinning_edt_mode : {'original', 'tiebreak', 'smoothed'}, optional
+        Thinning removal priority (see ``refinement.THINNING_EDT_MODES``).
+        Default 'original'.
+    thinning_edt_sigma : float, optional
+        Gaussian sigma in voxels; required for 'tiebreak' and 'smoothed' only.
 
     Returns
     -------
@@ -149,6 +165,7 @@ def laplacian_skeletonisation_from_mask(
         If an option is invalid, an output path is invalid or repeated, or the
         mask has no foreground.
     """
+    thinning_edt_mode, thinning_edt_sigma = validate_thinning_edt(thinning_edt_mode, thinning_edt_sigma)
     if not np.isfinite(decimate_ratio) or not 0 < decimate_ratio <= 1:
         raise ValueError('decimate_ratio must be finite and in (0, 1].')
     if not np.isfinite(tol_mean_drift) or tol_mean_drift < 0:
@@ -210,6 +227,10 @@ def laplacian_skeletonisation_from_mask(
         fit_w_H,
         fit_w_H_medial,
         quiet=quiet,
+        auto_prune=auto_prune,
+        sparse_guide_guard=sparse_guide_guard,
+        thinning_edt_mode=thinning_edt_mode,
+        thinning_edt_sigma=thinning_edt_sigma,
     )
 
     print('Reuniting results from parallel jobs.')
@@ -247,10 +268,10 @@ def laplacian_skeletonisation_from_mask(
         print(f'Saving contracted graph before thinning to {graph_original}')
         _write_graph(
             graph_original,
-            np.vstack([res[5] for res in results]),
-            sparse.block_diag([res[6] for res in results], format='csr'),
+            np.vstack([res[7] for res in results]),
+            sparse.block_diag([res[8] for res in results], format='csr'),
             component_labels=np.concatenate(
-                [np.full(len(res[5]), res[0], dtype=int) for res in results]
+                [np.full(len(res[7]), res[0], dtype=int) for res in results]
             ),
             affine=affine,
             volume_shape=volume_data.shape,

@@ -90,7 +90,7 @@ def load_source_mask(volume: VolumeData) -> SourceMask:
     return SourceMask(
         mask=mask,
         affine=image.affine,
-        spacing=image.header.get_zooms()[:3],  # as upstream passes it (unused by refinement)
+        spacing=image.header.get_zooms()[:3],
         source="file",
         normalized_foreground_differences=int(np.count_nonzero(normalized != mask)),
     )
@@ -102,6 +102,42 @@ def _config_from_namespace(args: Any) -> LaplskelConfig:
     if output is not None:
         values["nifti_output"] = str(output)
     return LaplskelConfig(**values)
+
+
+def _fork_summary(components: list) -> dict:
+    """Totals of the per-component fork reports of the first contraction."""
+    reports = [component[5] for component in components]
+    reasons: dict[str, int] = {}
+    for report in reports:
+        for reason, count in report.get("skip_reasons", {}).items():
+            reasons[reason] = reasons.get(reason, 0) + count
+    return {
+        "components": len(reports),
+        "components_activated": sum(bool(report.get("activated")) for report in reports),
+        "accepted": sum(report.get("accepted", 0) for report in reports),
+        "skipped": sum(report.get("skipped", 0) for report in reports),
+        "skip_reasons": reasons,
+        "per_component": reports,
+    }
+
+
+def _guide_guard_summary(components: list, enabled: bool) -> dict:
+    """Totals of the per-component sparse guide guard reports."""
+    reports = [component[6] for component in components]
+    totals = {
+        key: sum(int(report.get(key, 0)) for report in reports)
+        for key in ("total", "sparse", "protected", "excluded")
+    }
+    return {
+        "enabled": bool(enabled),
+        "guide_nodes": totals["total"],
+        "sparse_nodes": totals["sparse"],
+        "protected_sparse_nodes": totals["protected"],
+        "excluded_nodes": totals["excluded"],
+        "fallback_components": sum(bool(report.get("fallback")) for report in reports),
+        "seconds": float(sum(report.get("seconds", 0.0) for report in reports)),
+        "per_component": reports if enabled else [],
+    }
 
 
 class LaplskelBackend:
@@ -171,6 +207,10 @@ class LaplskelBackend:
                 fit_w_H_medial=config.effective_fit_w_H_medial,
                 reserved_outputs=config.reserved_outputs(),
                 quiet=quiet,
+                auto_prune=config.auto_prune,
+                sparse_guide_guard=config.sparse_guide_guard,
+                thinning_edt_mode=config.thinning_edt_mode,
+                thinning_edt_sigma=config.thinning_edt_sigma,
             )
         for record in caught:
             result_warnings.append(f"{record.category.__name__}: {record.message}")
@@ -191,6 +231,25 @@ class LaplskelBackend:
             option: None if path is None else _graph_files(path, option)
             for option, path in (("graph_output", config.graph_output), ("graph_original", config.graph_original))
         }
+        fork_summary = _fork_summary(components)
+        guide_summary = _guide_guard_summary(components, config.sparse_guide_guard)
+        if log and config.sparse_guide_guard:
+            log(
+                f"laplskel: sparse guide guard: {guide_summary['guide_nodes']} guide nodes, "
+                f"{guide_summary['sparse_nodes']} sparse, {guide_summary['protected_sparse_nodes']} "
+                f"protected, {guide_summary['excluded_nodes']} excluded"
+            )
+        thinning_priority = {"mode": config.thinning_edt_mode, "sigma": config.thinning_edt_sigma}
+        if log:
+            log(
+                f"laplskel: thinning priority mode={config.thinning_edt_mode}, "
+                f"sigma={'none' if config.thinning_edt_sigma is None else f'{config.thinning_edt_sigma:g}'} voxels"
+            )
+            log(
+                f"laplskel: fork EDT relaxation activated in {fork_summary['components_activated']}/"
+                f"{fork_summary['components']} components; {fork_summary['accepted']} forks accepted, "
+                f"{fork_summary['skipped']} skipped {fork_summary['skip_reasons']}"
+            )
         if log:
             for option, files in written.items():
                 if files:
@@ -210,6 +269,9 @@ class LaplskelBackend:
             "effective_fit_w_H_medial": config.effective_fit_w_H_medial if config.second_fitting else None,
             "graph_output_files": written["graph_output"],
             "graph_original_files": written["graph_original"],
+            "fork_edt_relaxation": fork_summary,
+            "sparse_guide_guard": guide_summary,
+            "thinning_priority": thinning_priority,
         }
         return SkeletonResult(
             algorithm_name=self.name,

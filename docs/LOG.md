@@ -1,5 +1,112 @@
 # Development Log
 
+## 2026-12-15 17:23 AEST — docs(laplskel): mark `--sparse-guide-guard` as an optional experimental flag, disabled by default
+
+- **What and why.** The 2026-12-15 factorial (`test_outputs/laplskel_sparse_guard_factorial_20261215_165725/RESULTS.md`) found the guard does not justify default use:
+  - with the default thinning priority it helps mainly scans whose contraction did not settle, and does almost nothing on typical scans;
+  - it shifts a junction along a one-voxel daughter on noisy H1 F08;
+  - with `--thinning-edt-mode smoothed` it has no effect.
+- **Files.**
+  - `docs/algorithms.md`: the flag is stated as optional, experimental, disabled by default and not part of the standard method, with the evidence. The criteria bullets are re-indented under it.
+  - `skelhub/cli/main.py`: the `--sparse-guide-guard` help text says the same.
+- **Behaviour unchanged.** The default was already off (`config.py`: `sparse_guide_guard = False`). No algorithm code changed.
+- **Tests.** `pytest tests -k laplskel`: 115 passed, 1 skipped (help order and CLI tests included).
+- Suggested commit message: `docs(laplskel): mark --sparse-guide-guard as optional experimental, off by default`.
+
+## 2026-12-15 11:00 AEST — laplskel: selectable thinning removal priority (`--thinning-edt-mode`, `--thinning-edt-sigma`)
+
+- **What and why.** On scan 133, equal-EDT plateaus let single contracted nodes decide the thinning order, leaving many short spurious twigs. An offline diagnostic (`test_outputs/laplskel_sparse_guidance_guard_20261214/scan133/diagnosis/`) showed a Gaussian-smoothed EDT in the priority removes most of them. Two experimental modes are now selectable; `original` stays the default.
+  - $D$ = foreground EDT (voxels), $\widetilde D_\sigma$ = `gaussian_filter(D, sigma)` over the whole padded EDT, $d_G$ = distance to the nearest guard-kept contracted node.
+  - `original`: $(D, -d_G)$. `tiebreak`: $(D, \widetilde D_\sigma, -d_G)$, with $\widetilde D_\sigma$ rounded to 10 decimals. `smoothed`: $(\widetilde D_\sigma, -d_G)$.
+  - The guard, auto-prune and the second fit keep the raw EDT. The mask and the contracted graph are untouched.
+- **Default unchanged.** In `original` mode no smoothing is computed and the priority expression is the old one. The baseline job reproduces the stored 2026-12-14 scan 133 `dev_guard` skeleton, intermediate graph and final graph byte for byte. In all 104 arm runs, the contracted graph equals the baseline's.
+- **Files.**
+  - `refinement.py`: `THINNING_EDT_MODES`, `validate_thinning_edt`, the priority modes in `_thin_foreground` (smoothing after the guard; `smoothed` replaces the raw array, so at most one extra full-volume array exists), `refine_graph` options, a `Thinning priority:` log line (mode, voxels after thinning and pruning, smoothing, thinning and prune seconds), and fit seconds on the `Flow fit:` line.
+  - `parallelisation.py`: options forwarded, plus a `Contraction time:` log line. The result tuple is unchanged.
+  - `workflows.py`: options validated before any work.
+  - `config.py`: `thinning_edt_mode` (default `original`) and `thinning_edt_sigma` (default None) fields. A smoothing mode requires a finite sigma > 0; `original` rejects a sigma.
+  - `backend.py`: `backend_metadata["laplskel"]["thinning_priority"]` and one log line.
+  - `cli/main.py`: `--thinning-edt-mode {original,tiebreak,smoothed}`, `--thinning-edt-sigma`.
+  - `docs/algorithms.md`.
+- **Evidence.** `test_outputs/laplskel_smoothed_edt_four_arm_20261215_105234/RESULTS.md`. Four configurations (tiebreak or smoothed, σ 0.6 or 1.0) plus a matched baseline. Five independent SLURM jobs on EPYC 7643, all on current `dev` with `--sparse-guide-guard --auto-prune --second_fitting`.
+  - The preliminary scan 133 numbers are reproduced exactly. Short twigs: 60 → 15 / 13 / 9 / 1 (A06 / A10 / B06 / B10). Graph F1 at 0.5 mm: 0.856 → 0.938 / 0.936 / 0.944 / 0.956.
+  - Scan 328: its one remaining twig is removed in every arm. B06 gives the best F1 (0.9834 → 0.9901). B10 loses a Bransby end (4.25 mm terminal retraction).
+  - Noisy synthetic, 22 distinct inputs: every arm is worse. Graph F1 0.9938 → 0.9894 / 0.9865 / 0.9894 / 0.9831; 17–21 of 313 reference ends are lost; up to 0.43 mm of terminal retraction. Tiebreak gives no protection (A06 ≈ B06), because the smoothed key resolves almost every equal-EDT tie and so displaces the guide distance.
+  - Decision: `original` stays the default. B06 is the best balance, as an opt-in for coarse CT only.
+- **Tests.** New local `tests/test_laplskel_thinning_edt.py` (41 tests), and the help-order list in `tests/test_laplskel_backend.py` was updated. laplskel tests: 74 passed, 1 skipped before; 115 passed, 1 skipped after. `pytest tests`: 651 passed, 1 skipped.
+- **Limitations.** Only two real scans, one of which did not converge in contraction. The smoothing modes retract genuine thin terminal branches on the 50 µm synthetic set. The modes are experimental and should not be used on thin-vessel data without validation.
+- Suggested commit message: `feat(laplskel): selectable smoothed-EDT thinning priority (--thinning-edt-mode, --thinning-edt-sigma)`.
+
+## 2026-12-14 18:40 AEST — laplskel: optional sparse guide guard for thinning (`--sparse-guide-guard`)
+
+- **What and why.** Residual thin sheets at junctions and wall bumps leave isolated contracted nodes, which can steer the thinning tie-break into short spurious twigs. With the new opt-in flag, thinning ignores a contracted node when both hold: its fifth-nearest other node is farther than $\sqrt{2}\,\min(s)$ (physical units), and the mask EDT (voxel units) exceeds 2 in the 5×5×5 box around its rounded position. The second condition protects sparse nodes in thin branches and at tips. Only the tie-break distance changes. The EDT priority, simple-point deletion, endpoint retention, auto-prune, second fit, contracted graph and `--graph_original` export are unchanged.
+- **Default unchanged.** The flag is off by default. Guard-off reruns of 25 saved runs were byte-identical.
+- **Files.**
+  - `refinement.py`: new `filter_sparse_guides` helper. It reuses the EDT thinning already computes, evaluates the box only for sparse nodes, in chunks, and clips at image borders. `_thin_foreground` and `refine_graph` take the option and a diagnostics dict.
+  - `parallelisation.py`: the per-component result gains the guard report at index 6, so the intermediate graph moves to 7 and 8.
+  - `workflows.py`: new tuple indices and the option.
+  - `backend.py`: `backend_metadata["laplskel"]["sparse_guide_guard"]` holds guide, sparse, protected and excluded counts, fallbacks and seconds.
+  - `config.py`: `sparse_guide_guard` field.
+  - `cli/main.py`: `--sparse-guide-guard`.
+  - `docs/algorithms.md`.
+- **Edge cases.** With fewer than 6 nodes, or if all nodes would be excluded, the original guidance is used. Duplicate coordinates count as neighbours.
+- **Evidence** (`test_outputs/laplskel_sparse_guidance_guard_20261214/RESULTS.md`). Runs used `e66b51a` (`--fork_objective both`) plus the same patch, through the CLI, on the baseline CPU types.
+  - Scan 328: tips 17 → 14, short unmatched twigs 5 → 2, Bransby F1 0.98035 → 0.98390, ends 11/11.
+  - 22 distinct noisy synthetic inputs: graph F1 0.99352 → 0.99423, voxel F1 0.99268 → 0.99319, ends 312 → 313 of 313, no tips lost.
+  - Worst case: H1F12, graph −0.00096, voxel −0.00036, from one junction voxel moving by one voxel.
+  - All values equal the preliminary offline experiment.
+- **Limitations.**
+  - Thresholds were set on scan 328 and F08, the same data used for validation.
+  - There is one real scan.
+  - One scan 328 twig survives.
+  - The guard can move junction voxels by one voxel.
+- **Tests.** New `tests/test_laplskel_guide_guard.py` (19 tests); the backend help-order test and component stub were updated. `pytest tests`: 610 passed, 1 skipped.
+- Suggested commit message: `feat(laplskel): optional sparse guide guard for the thinning tie-break`.
+
+## 2026-12-14 13:00 AEST — laplskel: fork-local EDT relaxation replaces the retention term at forks
+
+- **What and why.** The extra low-EDT retention penalty holds nodes near the wall, including those in the crotch between daughter vessels, and so helps sheets persist at forks. Reliable forks are now always detected once the first contraction settles. Inside them the multiplier $\exp(\beta/(d+\delta))$ becomes $\exp((1-a_i)\beta/(d+\delta))$, with $a_i$ tapering from 1 in the fork interior to 0 at its boundary, and contraction continues. This is the retention part of the fork-aware objective on `dev-obj-backup261214` (`--fork_objective edt`), without the fork pull term. It was first added as an opt-in flag; at the user's request the flag was removed so the new term replaces the upstream one.
+- **Behaviour change.** Default laplskel output changes for every component where a fork is accepted. Components with no accepted fork, components of at most three voxels, and runs with `--beta_edt 0` give the same output as before.
+- **Files.**
+  - Added `skelhub/algorithms/laplskel/forks.py`: detector, `ForkRelaxation` settings, `taper`, `fork_weights`.
+  - Modified `contraction.py`: `edt_retention_multiplier`, activation at the upstream stop, fork-node stop rule. The `fork_relaxation` argument stays optional because the second fit reuses this routine without it.
+  - Modified `parallelisation.py`: fixed `FORK_RELAXATION` settings passed to the first contraction (skipped when `beta_edt` is 0), per-component report and JSON log line. The result tuple gains the report at index 5, so the intermediate graph moves to 6 and 7.
+  - Modified `workflows.py` (new tuple indices), `backend.py` (`backend_metadata["laplskel"]["fork_edt_relaxation"]` and one log line), `docs/algorithms.md`. No config field or CLI option.
+  - Local tests: new `tests/test_laplskel_fork_relaxation.py` (11 tests; the pipeline comparisons patch `FORK_RELAXATION` to None to get the upstream term); `tests/test_laplskel_forks.py` skips unless the backup branch's API is present; the help-order test accepts either branch's options.
+- **Decisions.**
+  - Detector settings are fixed defaults, not user options.
+  - The detector code equals the backup branch's.
+  - With the flag still in place, the dev implementation reproduced the backup branch's `--fork_objective edt` outputs byte for byte (noisy H1 F08, H2 F10) and, with the flag off, the saved `--auto-prune` arm (noisy H1 F06). After the flag was removed, a default run on noisy H2 F10 again matched the `edt` outputs byte for byte. So earlier results transfer.
+- **Evidence** (`test_outputs/laplskel_two_rule_prune_20261210/retention_edt_20261214/RESULTS.md`):
+  - Noisy H1/H2 F08–F10: graph F1 at 50 µm +0.0006, voxel F1 at 1 voxel −0.0008, no endpoint changes.
+  - ImageCAS-X scan 328: tips 19 → 14, short unmatched tips 7 → 2, all Bransby ends kept, Bransby F1 0.9807 → 0.9823.
+  - Over all 22 distinct noisy inputs (`new_obj_avoiding_sheets_20261211/RESULTS.md`): mean F1 change within ±0.0003; spanning edges at accepted forks rose from 90 to 186.
+- **Limitations.**
+  - No activation if the flow reaches `--max_iter`.
+  - The extra iterations also move nodes outside forks a little.
+  - Run time rises by a median of about 27 % on synthetic.
+  - The central fork's sheet on scan 328 barely changed.
+  - Evidence is one real scan plus synthetic data, now applied by default.
+  - The upstream retention term is no longer reachable from the CLI or config.
+- **Tests.** `pytest tests`: 591 passed, 1 skipped (the backup branch's fork-objective tests). The backend test stub now returns the real component tuple, with the fork report at index 5.
+- Suggested commit message: `feat(laplskel)!: fork-local EDT relaxation replaces the retention term at forks`.
+
+## 2026-12-10 18:15 AEST — Measure the turn through both longer branches end to end
+
+- Updated `laplskel/pruning.py`, `docs/algorithms.md` and the local pruning regression tests. Rule 2 now takes each longer branch's direction from the candidate junction to its next junction or endpoint, in physical coordinates. The twig keeps its previous short measurement window. A strongly curved branch can have a different direction near the junction than its end-to-end direction.
+- A CLI rerun on noisy F01 removed the verified spur and returned two endpoints. On the stored voxel skeleton for ImageCAS-X scan 133, this removed 11 of the 78 labelled stubs and kept all matched tips. With the earlier window it removed five.
+- On the 22 distinct clean synthetic inputs, just one voxel was pruned, on H1 F12. Its tip was 38 voxels from the nearest reference endpoint. These are checks of this pruning rule on the stored masks and skeletons.
+- Verification: all 580 local tests passed.
+- Suggested commit message: `fix(laplskel): use whole neighbour branches for pruning angles`.
+
+## 2026-12-10 18:04 AEST — Optional laplskel twig pruning
+
+- Added `--auto-prune` to the laplskel CLI and config. The backend, workflows and component workers forward it to refinement. The new `pruning.py` measures twig overlap and turns on the voxel graph before fitting. The NIfTI and final graph share the same retained nodes.
+- The rule uses a strict 80% overlap cutoff, two longer neighbours and a strictly smaller turn through those neighbours. The shared angle window is capped at two minimum voxel spacings. There is no tip-support veto. Decisions use the original graph, and deleting the selected voxels must preserve digital topology.
+- Updated `docs/algorithms.md` and local tests for CLI help, threshold boundaries, angle ties and removal. On the saved digital skeleton for ImageCAS-X scan 133, pruning removed 5 of the 78 labelled side stubs and retained all matched tips. On noisy synthetic F01, it kept the verified spur because the longer branches did not form the smallest turn. These spot checks do not establish cohort-wide performance.
+- Verification: 579 local tests passed. The flagged F01 CLI runs with and without the second fit produced identical digital skeletons.
+- Suggested commit message: `feat(laplskel): add optional terminal twig pruning`.
+
 ## 2026-11-23 18:40 AEST — `laplskel` backend: import upstream laplskel and verify arm T parity
 
 - **What changed**:
