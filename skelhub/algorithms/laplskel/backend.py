@@ -121,6 +121,25 @@ def _fork_summary(components: list) -> dict:
     }
 
 
+def _guide_guard_summary(components: list, enabled: bool) -> dict:
+    """Totals of the per-component sparse guide guard reports."""
+    reports = [component[6] for component in components]
+    totals = {
+        key: sum(int(report.get(key, 0)) for report in reports)
+        for key in ("total", "sparse", "protected", "excluded")
+    }
+    return {
+        "enabled": bool(enabled),
+        "guide_nodes": totals["total"],
+        "sparse_nodes": totals["sparse"],
+        "protected_sparse_nodes": totals["protected"],
+        "excluded_nodes": totals["excluded"],
+        "fallback_components": sum(bool(report.get("fallback")) for report in reports),
+        "seconds": float(sum(report.get("seconds", 0.0) for report in reports)),
+        "per_component": reports if enabled else [],
+    }
+
+
 class LaplskelBackend:
     """Laplacian-flow contraction, topology-preserving thinning and optional second fit."""
 
@@ -189,6 +208,7 @@ class LaplskelBackend:
                 reserved_outputs=config.reserved_outputs(),
                 quiet=quiet,
                 auto_prune=config.auto_prune,
+                sparse_guide_guard=config.sparse_guide_guard,
             )
         for record in caught:
             result_warnings.append(f"{record.category.__name__}: {record.message}")
@@ -210,6 +230,13 @@ class LaplskelBackend:
             for option, path in (("graph_output", config.graph_output), ("graph_original", config.graph_original))
         }
         fork_summary = _fork_summary(components)
+        guide_summary = _guide_guard_summary(components, config.sparse_guide_guard)
+        if log and config.sparse_guide_guard:
+            log(
+                f"laplskel: sparse guide guard: {guide_summary['guide_nodes']} guide nodes, "
+                f"{guide_summary['sparse_nodes']} sparse, {guide_summary['protected_sparse_nodes']} "
+                f"protected, {guide_summary['excluded_nodes']} excluded"
+            )
         if log:
             log(
                 f"laplskel: fork EDT relaxation activated in {fork_summary['components_activated']}/"
@@ -236,6 +263,7 @@ class LaplskelBackend:
             "graph_output_files": written["graph_output"],
             "graph_original_files": written["graph_original"],
             "fork_edt_relaxation": fork_summary,
+            "sparse_guide_guard": guide_summary,
         }
         return SkeletonResult(
             algorithm_name=self.name,

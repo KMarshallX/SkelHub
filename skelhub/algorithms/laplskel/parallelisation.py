@@ -11,8 +11,9 @@ Changes from upstream (no numerical effect):
 Change from upstream with a numerical effect:
 
 - The first contraction always uses the fork-local EDT relaxation (see
-  ``forks.py``). Each worker returns its fork report at index 5, so the optional
-  intermediate graph moves to indices 6 and 7.
+  ``forks.py``). Each worker returns its fork report at index 5.
+- Each worker returns its sparse guide guard report at index 6 (empty dict when
+  the guard is off), so the optional intermediate graph sits at indices 7 and 8.
 """
 
 import contextlib
@@ -57,6 +58,7 @@ def _process_single_label(
     fit_w_H=DEFAULT_FIT_W_H,
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     auto_prune=False,
+    sparse_guide_guard=False,
 ):
     """
     Worker function to process a single connected component label.
@@ -125,6 +127,9 @@ def _process_single_label(
         Medial retention boost of the second fit. Default is 3.
     auto_prune : bool, optional
         Prune covered terminal twigs before the optional second fit.
+    sparse_guide_guard : bool, optional
+        Drop isolated contracted nodes inside locally thick vessel from the
+        thinning tie-break. The intermediate graph is unchanged.
 
     Returns
     -------
@@ -141,6 +146,8 @@ def _process_single_label(
     fork_report : dict
         What the fork detector of the first contraction did, with fork centres
         in global voxel coordinates.
+    guide_report : dict
+        Sparse guide guard counts; empty when the guard is off.
     intermediate_X, intermediate_adj : numpy.ndarray, scipy.sparse.csr_matrix
         Appended only when graph_original is enabled. Global coordinates and
         adjacency before refinement; components with at most three voxels retain
@@ -155,9 +162,11 @@ def _process_single_label(
         tol=tol_max_drift, tol_mean_drift=tol_mean_drift, max_iter=max_iter,
         local_pca_hops=local_pca_hops,
     )
+    guide_report = {}
     refine_options = dict(
         return_paths=True, voxel_spacing=voxel_spacing, auto_prune=auto_prune,
         second_fitting=second_fitting, flow_settings=flow_settings,
+        sparse_guide_guard=sparse_guide_guard, guide_diagnostics=guide_report,
     )
     fork_report = dict(activated=False, accepted=0, skipped=0)
     # With beta_edt = 0 the relaxed multiplier equals the legacy one, so fork
@@ -178,7 +187,7 @@ def _process_single_label(
         return (
             label_id, X_init_global, adj_sparse, voxels + offset_origin,
             {edge: path + offset_origin for edge, path in paths.items()},
-            fork_report,
+            fork_report, guide_report,
         ) + intermediate
 
     print(
@@ -233,7 +242,7 @@ def _process_single_label(
     return (
         label_id, label_X_global, label_adj, voxels + offset_origin,
         {edge: path + offset_origin for edge, path in paths.items()},
-        fork_report,
+        fork_report, guide_report,
     ) + intermediate
 
 
@@ -282,6 +291,7 @@ def process_components(
     fit_w_H_medial=DEFAULT_FIT_W_H_MEDIAL,
     quiet=False,
     auto_prune=False,
+    sparse_guide_guard=False,
 ):
     """Process labeled segmentation components in parallel."""
     worker = _process_single_label_quietly if quiet else _process_single_label
@@ -333,6 +343,7 @@ def process_components(
                 fit_w_H,
                 fit_w_H_medial,
                 auto_prune,
+                sparse_guide_guard,
             )
         )
 

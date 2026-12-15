@@ -253,6 +253,14 @@ def _add_laplskel_run_arguments(run_parser: argparse.ArgumentParser) -> None:
         help="Prune covered terminal twigs on the voxel skeleton before optional fitting.",
     )
     run_parser.add_argument(
+        "--sparse-guide-guard", action="store_true",
+        help=(
+            "Experimental. During thinning, ignore a contracted node as tie-break guidance when "
+            "its fifth-nearest other node is farther than sqrt(2) x the smallest voxel spacing "
+            "and the mask EDT exceeds 2 voxels in its 5x5x5 box. The contracted graph is unchanged."
+        ),
+    )
+    run_parser.add_argument(
         "--second_fitting",
         action="store_true",
         help=(

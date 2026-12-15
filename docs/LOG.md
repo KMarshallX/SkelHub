@@ -1,5 +1,31 @@
 # Development Log
 
+## 2026-12-14 18:40 AEST — laplskel: optional sparse guide guard for thinning (`--sparse-guide-guard`)
+
+- **What and why.** Residual thin sheets at junctions and wall bumps leave isolated contracted nodes, which can steer the thinning tie-break into short spurious twigs. With the new opt-in flag, thinning ignores a contracted node when both hold: its fifth-nearest other node is farther than $\sqrt{2}\,\min(s)$ (physical units), and the mask EDT (voxel units) exceeds 2 in the 5×5×5 box around its rounded position. The second condition protects sparse nodes in thin branches and at tips. Only the tie-break distance changes. The EDT priority, simple-point deletion, endpoint retention, auto-prune, second fit, contracted graph and `--graph_original` export are unchanged.
+- **Default unchanged.** The flag is off by default. Guard-off reruns of 25 saved runs were byte-identical.
+- **Files.**
+  - `refinement.py`: new `filter_sparse_guides` helper. It reuses the EDT thinning already computes, evaluates the box only for sparse nodes, in chunks, and clips at image borders. `_thin_foreground` and `refine_graph` take the option and a diagnostics dict.
+  - `parallelisation.py`: the per-component result gains the guard report at index 6, so the intermediate graph moves to 7 and 8.
+  - `workflows.py`: new tuple indices and the option.
+  - `backend.py`: `backend_metadata["laplskel"]["sparse_guide_guard"]` holds guide, sparse, protected and excluded counts, fallbacks and seconds.
+  - `config.py`: `sparse_guide_guard` field.
+  - `cli/main.py`: `--sparse-guide-guard`.
+  - `docs/algorithms.md`.
+- **Edge cases.** With fewer than 6 nodes, or if all nodes would be excluded, the original guidance is used. Duplicate coordinates count as neighbours.
+- **Evidence** (`test_outputs/laplskel_sparse_guidance_guard_20261214/RESULTS.md`). Runs used `e66b51a` (`--fork_objective both`) plus the same patch, through the CLI, on the baseline CPU types.
+  - Scan 328: tips 17 → 14, short unmatched twigs 5 → 2, Bransby F1 0.98035 → 0.98390, ends 11/11.
+  - 22 distinct noisy synthetic inputs: graph F1 0.99352 → 0.99423, voxel F1 0.99268 → 0.99319, ends 312 → 313 of 313, no tips lost.
+  - Worst case: H1F12, graph −0.00096, voxel −0.00036, from one junction voxel moving by one voxel.
+  - All values equal the preliminary offline experiment.
+- **Limitations.**
+  - Thresholds were set on scan 328 and F08, the same data used for validation.
+  - There is one real scan.
+  - One scan 328 twig survives.
+  - The guard can move junction voxels by one voxel.
+- **Tests.** New `tests/test_laplskel_guide_guard.py` (19 tests); the backend help-order test and component stub were updated. `pytest tests`: 610 passed, 1 skipped.
+- Suggested commit message: `feat(laplskel): optional sparse guide guard for the thinning tie-break`.
+
 ## 2026-12-14 13:00 AEST — laplskel: fork-local EDT relaxation replaces the retention term at forks
 
 - **What and why.** The extra low-EDT retention penalty holds nodes near the wall, including those in the crotch between daughter vessels, and so helps sheets persist at forks. Reliable forks are now always detected once the first contraction settles. Inside them the multiplier $\exp(\beta/(d+\delta))$ becomes $\exp((1-a_i)\beta/(d+\delta))$, with $a_i$ tapering from 1 in the fork interior to 0 at its boundary, and contraction continues. This is the retention part of the fork-aware objective on `dev-obj-backup261214` (`--fork_objective edt`), without the fork pull term. It was first added as an opt-in flag; at the user's request the flag was removed so the new term replaces the upstream one.

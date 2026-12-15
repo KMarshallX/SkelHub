@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
+
 from skelhub.io.nifti_writer import _ensure_nifti_extension
 
 from .refinement import DEFAULT_FIT_W_H, DEFAULT_FIT_W_H_MEDIAL
@@ -57,6 +59,7 @@ class LaplskelConfig:
     n_jobs: int | None = None
     nifti_output: str | None = None
     auto_prune: bool = False
+    sparse_guide_guard: bool = False
 
     @property
     def effective_fit_w_H(self) -> float:
@@ -85,6 +88,8 @@ class LaplskelConfig:
         for name in ("init_graph_adj", "label_connectivity"):
             if getattr(self, name) not in VALID_CONNECTIVITY or isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be one of 6, 18 or 26.")
+        if not isinstance(self.sparse_guide_guard, (bool, np.bool_)):
+            raise ValueError("sparse_guide_guard must be a boolean.")
         if self.solver not in VALID_SOLVER:
             raise ValueError("solver must be one of LU, CG or AMGCG.")
         if self.n_jobs is not None and not _is_integer(self.n_jobs):

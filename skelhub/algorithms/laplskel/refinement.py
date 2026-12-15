@@ -11,6 +11,7 @@ See https://www.dgtal.org/doc/2.0/moduleDigitalTopology.html.
 """
 
 import heapq
+import time
 from itertools import product
 
 import numpy as np
@@ -74,11 +75,102 @@ def _is_simple(neighbourhood):
     return np.count_nonzero(touching) == 1
 
 
-def _thin_foreground(mask, guidance):
-    """Peel simple voxels from the boundary inward, retaining curve endpoints."""
+# Sparse guide guard (--sparse-guide-guard). A contracted node is dropped from the
+# thinning tie-break when its fifth-nearest other node lies farther than
+# sqrt(2) * min(spacing) (physical units) AND the mask EDT, in voxel units, exceeds
+# _GUARD_THICK_EDT somewhere in the 5x5x5 voxel box around its rounded position.
+_GUARD_NEIGHBOUR = 5
+_GUARD_BOX = 5
+_GUARD_THICK_EDT = 2.0
+_GUARD_CHUNK = 4096
+
+
+def filter_sparse_guides(guidance, edt, voxel_spacing, edt_offset=0):
+    """Drop isolated contracted nodes that sit inside locally thick vessel.
+
+    Parameters
+    ----------
+    guidance : (N, 3) array
+        Contracted node coordinates in voxel units.
+    edt : (D, H, W) array
+        Euclidean distance transform of the foreground in voxel units. Voxel
+        ``v`` of ``guidance`` space is ``edt[v + edt_offset]``.
+    voxel_spacing : sequence of 3 floats
+        Physical spacing per axis, used only for the neighbour distances.
+    edt_offset : int, optional
+        Index shift from guidance coordinates to ``edt`` indices.
+
+    Returns
+    -------
+    kept : (M, 3) array
+        Guide coordinates to use. The input itself when nothing is excluded or
+        when every node would be excluded.
+    stats : dict
+        ``total``, ``sparse``, ``protected`` (sparse but locally thin, kept),
+        ``excluded``, ``sparse_radius`` (physical units) and ``fallback``
+        (None, or why the original guidance was kept).
+    """
+    guidance = np.asarray(guidance, dtype=float)
+    spacing = np.asarray(voxel_spacing, dtype=float).reshape(-1)
+    if spacing.shape != (3,) or not np.all(np.isfinite(spacing)) or np.any(spacing <= 0):
+        raise ValueError('voxel_spacing must hold three finite positive values.')
+    radius = float(np.sqrt(2.0) * spacing.min())
+    stats = dict(total=int(len(guidance)), sparse=0, protected=0, excluded=0,
+                 sparse_radius=radius, fallback=None)
+    if len(guidance) <= _GUARD_NEIGHBOUR:
+        stats['fallback'] = f'fewer than {_GUARD_NEIGHBOUR + 1} guide nodes'
+        return guidance, stats
+    physical = guidance * spacing
+    # Column 0 is the node itself (or a duplicate of it, also at distance 0), so
+    # column k is the k-th nearest other node either way.
+    neighbour = cKDTree(physical).query(physical, _GUARD_NEIGHBOUR + 1)[0][:, _GUARD_NEIGHBOUR]
+    sparse_nodes = np.flatnonzero(neighbour > radius)
+    stats['sparse'] = int(len(sparse_nodes))
+    if not len(sparse_nodes):
+        return guidance, stats
+    half = _GUARD_BOX // 2
+    offsets = np.indices((_GUARD_BOX,) * 3).reshape(3, -1).T - half
+    upper = np.asarray(edt.shape) - 1
+    depth = np.empty(len(sparse_nodes))
+    # Out-of-image box voxels are clipped to the border; they can only repeat
+    # in-box voxels, so the maximum is unchanged.
+    for start in range(0, len(sparse_nodes), _GUARD_CHUNK):
+        chunk = sparse_nodes[start:start + _GUARD_CHUNK]
+        centres = np.rint(guidance[chunk]).astype(int) + edt_offset
+        boxes = np.clip(centres[:, None, :] + offsets, 0, upper)
+        depth[start:start + len(chunk)] = edt[tuple(boxes.transpose(2, 0, 1))].max(axis=1)
+    thick = depth > _GUARD_THICK_EDT
+    stats['protected'] = int(np.count_nonzero(~thick))
+    excluded = sparse_nodes[thick]
+    if len(excluded) == len(guidance):
+        stats['fallback'] = 'every guide node would be excluded'
+        return guidance, stats
+    stats['excluded'] = int(len(excluded))
+    if not len(excluded):
+        return guidance, stats
+    keep = np.ones(len(guidance), dtype=bool)
+    keep[excluded] = False
+    return guidance[keep], stats
+
+
+def _thin_foreground(mask, guidance, sparse_guard=False, voxel_spacing=(1., 1., 1.),
+                     diagnostics=None):
+    """Peel simple voxels from the boundary inward, retaining curve endpoints.
+
+    Removal order is the foreground EDT, ties broken by distance to the nearest
+    guide node. With ``sparse_guard``, that distance ignores the nodes
+    ``filter_sparse_guides`` excludes; its counts go into ``diagnostics``.
+    """
     work = np.pad(np.asarray(mask, dtype=bool), 1)
     coordinates = np.argwhere(work)
     distance = ndimage.distance_transform_edt(work)
+    if sparse_guard:
+        started = time.perf_counter()
+        # The padded EDT equals the mask's own EDT shifted by one voxel.
+        guidance, stats = filter_sparse_guides(guidance, distance, voxel_spacing, edt_offset=1)
+        stats['seconds'] = time.perf_counter() - started
+        if diagnostics is not None:
+            diagnostics.update(stats)
     guide_distance = cKDTree(guidance).query(coordinates - 1)[0]
     priorities = {
         tuple(p): (float(distance[tuple(p)]), -float(np.round(d, 12)))
@@ -298,6 +390,8 @@ def refine_graph(
     second_fitting=True,
     auto_prune=False,
     flow_settings=None,
+    sparse_guide_guard=False,
+    guide_diagnostics=None,
 ):
     """Extract a graph with every foreground tunnel and optionally fit its geometry.
 
@@ -324,6 +418,12 @@ def refine_graph(
         beta_edt, tol, tol_mean_drift, max_iter and local_pca_hops. EDT retention,
         the anisotropic Laplacian and containment are always on, merging always
         off and the solver always LU. Unset values use the contraction defaults.
+    sparse_guide_guard : bool, optional
+        Ignore isolated contracted nodes inside locally thick vessel when breaking
+        equal-EDT ties during thinning (see ``filter_sparse_guides``). The input
+        coordinates are not changed. Default False.
+    guide_diagnostics : dict, optional
+        Filled with the guard's counts when ``sparse_guide_guard`` is set.
 
     Returns
     -------
@@ -356,7 +456,21 @@ def refine_graph(
         raise ValueError(
             'Foreground contains enclosed cavities; a curve graph cannot preserve their topology.'
         )
-    coordinates = _thin_foreground(mask, guidance).astype(float)
+    if sparse_guide_guard:
+        stats = {}
+        coordinates = _thin_foreground(
+            mask, guidance, sparse_guard=True, voxel_spacing=voxel_spacing,
+            diagnostics=stats,
+        ).astype(float)
+        if guide_diagnostics is not None:
+            guide_diagnostics.update(stats)
+        print(
+            f"Sparse guide guard: {stats['total']} guide nodes, {stats['sparse']} sparse, "
+            f"{stats['protected']} protected, {stats['excluded']} excluded"
+            + (f" (fallback: {stats['fallback']})" if stats['fallback'] else '') + '.'
+        )
+    else:
+        coordinates = _thin_foreground(mask, guidance).astype(float)
     reference_voxels = coordinates.astype(int)
     edges, tunnels = _tunnel_graph(coordinates)
     if auto_prune:

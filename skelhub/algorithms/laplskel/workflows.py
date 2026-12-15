@@ -14,7 +14,8 @@ Changes from upstream (no numerical effect):
 - The function returns the per-component results as a fourth value, and accepts
   ``quiet`` (forwarded to ``process_components``).
 - Each component result carries a fork report at index 5 (see
-  ``parallelisation.py``), so the intermediate graph is read from indices 6 and 7.
+  ``parallelisation.py``) and a sparse guide guard report at index 6, so the
+  intermediate graph is read from indices 7 and 8.
 - ``_graph_files`` and ``_write_graph`` are unchanged. Everything after mask
   loading (the empty-mask check, component labelling, processing, merging,
   rasterization and graph writing) keeps upstream's operations and order.
@@ -110,6 +111,7 @@ def laplacian_skeletonisation_from_mask(
     reserved_outputs=(),
     quiet=False,
     auto_prune=False,
+    sparse_guide_guard=False,
 ):
     """
     Skeletonise a boolean mask by Laplacian graph contraction and refinement.
@@ -134,6 +136,9 @@ def laplacian_skeletonisation_from_mask(
         Discard the per-component progress output of worker processes.
     auto_prune : bool, optional
         Prune covered terminal twigs before the optional second fit.
+    sparse_guide_guard : bool, optional
+        Ignore isolated contracted nodes inside locally thick vessel when breaking
+        equal-EDT ties during thinning. The intermediate graph is unchanged.
 
     Returns
     -------
@@ -215,6 +220,7 @@ def laplacian_skeletonisation_from_mask(
         fit_w_H_medial,
         quiet=quiet,
         auto_prune=auto_prune,
+        sparse_guide_guard=sparse_guide_guard,
     )
 
     print('Reuniting results from parallel jobs.')
@@ -252,10 +258,10 @@ def laplacian_skeletonisation_from_mask(
         print(f'Saving contracted graph before thinning to {graph_original}')
         _write_graph(
             graph_original,
-            np.vstack([res[6] for res in results]),
-            sparse.block_diag([res[7] for res in results], format='csr'),
+            np.vstack([res[7] for res in results]),
+            sparse.block_diag([res[8] for res in results], format='csr'),
             component_labels=np.concatenate(
-                [np.full(len(res[6]), res[0], dtype=int) for res in results]
+                [np.full(len(res[7]), res[0], dtype=int) for res in results]
             ),
             affine=affine,
             volume_shape=volume_data.shape,
